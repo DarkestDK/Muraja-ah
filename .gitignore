@@ -1,0 +1,28 @@
+# Flutter / Dart generated files
+.dart_tool/
+.packages
+.flutter-plugins
+.flutter-plugins-dependencies
+build/
+coverage/
+
+# Android local config & secrets
+android/local.properties
+android/.gradle/
+android/app/debug/
+android/app/release/
+*.jks
+*.keystore
+key.properties
+
+# iOS generated files
+ios/Pods/
+ios/.symlinks/
+ios/Flutter/Generated.xcconfig
+
+# IDE / OS junk
+.idea/
+.vscode/
+*.iml
+Thumbs.db
+.DS_Store
