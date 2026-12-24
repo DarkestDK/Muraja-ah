@@ -1,0 +1,42 @@
+name: murajaah_hifz
+description: Minimalist, offline-first Hifz revision (Muraja'ah) app with Uthmani and Pakistani 16-Line Quran scripts and strict daily accountability.
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.4.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  sqflite: ^2.4.1
+  sqflite_common_ffi: ^2.3.4
+  path: ^1.9.0
+  path_provider: ^2.1.5
+  flutter_local_notifications: ^18.0.1
+  timezone: ^0.10.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true
+
+  assets:
+    - assets/data/quran_meta.json
+    - assets/data/quran_text.json
+    - assets/data/layout_uthmani.json
+    - assets/data/layout_indopak16.json
+
+  fonts:
+    - family: DigitalKhattUthmani
+      fonts:
+        - asset: assets/fonts/DigitalKhattUthmani.otf
+    - family: DigitalKhattIndoPak
+      fonts:
+        - asset: assets/fonts/DigitalKhattIndoPak.otf
+    - family: Bismillah
+      fonts:
+        - asset: assets/fonts/Bismillah.ttf
