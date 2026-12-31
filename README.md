@@ -39,6 +39,39 @@ No account, backend, or internet connection is required—your plan, progress lo
 - **Light, Dark & System Themes**:
   - Configurable from Settings or the Home app bar.
 
+## How Revision Tracks Work (Step by Step)
+
+> **Note:** Muraja'ah has **no** live, audio/video, or network streaming. Your daily routine is organized into up to three sequential **revision tracks** (`HifzSection` in `lib/models/hifz_models.dart`), scheduled locally by `lib/services/schedule_engine.dart`.
+
+| Track | Meaning in the App | What It Assigns |
+| --- | --- | --- |
+| **Sabaq** | New Memorization | Today's slice of ayahs evenly divided across active days from your selected Paras |
+| **Sabqi** | Current Para Review | Previously covered ayahs of the current Para (plus today's Sabaq after Sabaq is marked complete) |
+| **Manzil** | Prior Paras Review | One completed Para per active day, rotating through eligible Paras in your chosen order |
+
+### Step-by-Step Usage Flow
+
+1. **Create your plan (first launch)** — Select which Paras to include (1–30), pick **First Para** or **Last Para** direction, choose a track preset, set the track order (when 2+ tracks are enabled), pick a duration and one weekly rest day, choose your script and Maghrib reminder time, and choose Penalty or Penalty-Free mode.
+2. **Start at the first unlocked track** — On **Home**, open the first track marked **Pending** (tracks unlock strictly in your chosen order; later tracks show **Locked** until earlier assigned tracks are completed).
+3. **Read and mark complete** — Tap **Read `<Track>`** to open the Mushaf reader with today's target highlighted, then tap **Mark `<Track>` Done** (or **Mark `<Track>` Complete** on the track screen). Confirm the dialog—once completed, it is locked.
+4. **Move to the next track** — Completing a track immediately unlocks the next track in your order. If both **Sabaq** and **Sabqi** are enabled, completing Sabaq also carries today's newly covered ayahs into **Sabqi** (`ScheduleEngine.applySabqiCarryIn`).
+5. **Finish before Maghrib** — If any assigned track is still pending at Maghrib, an urgent banner and local notification remind you. Unfinished targets pause at the exact missed portion for the next active day instead of stacking multiple days.
+
+### Examples
+
+- **Full 3-track plan (`Sabaq → Sabqi → Manzil`):** On Day 1 of a fresh Para 1 start, **Sabaq** opens first; **Sabqi** receives today's Sabaq once Sabaq is completed; **Manzil** activates once Para 1 is finished and rotates completed Paras day by day.
+- **Manzil-only plan (`Manzil`):** Immediately rotates through all of your selected Paras (one Para per active day), in **First Para to Last** or **Last Para to First** order.
+- **Custom order (`Manzil → Sabaq`):** On Day 1 when no Para is completed yet, empty **Manzil** does not block **Sabaq**. Once a Para is completed, **Manzil** unlocks first and must be completed before **Sabaq** unlocks.
+
+### Verified Caveats
+
+- **Completion lock:** Once a track is marked complete for the day, there is no undo/incomplete toggle.
+- **Empty early tracks:** When **Sabaq** is enabled, **Manzil** stays empty (`None`) until at least one Para is completed, and **Sabqi** stays empty on the very first day of a Para until **Sabaq** is completed.
+- **Rest days:** Your chosen weekly rest day assigns no targets and charges no fines.
+- **Non-stacking resume:** Missing one or more active days pins the unfinished target as a single daily assignment rather than combining multiple days (fines still accumulate per missed active day when penalties are enabled).
+- **Single-track UI:** When only **Sabaq** or only **Manzil** is enabled, the **Revision Ratio** card on **Home** is hidden.
+- **Track editing:** The onboarding wizard sets your selected Paras, direction, tracks, order, and duration. In **Settings**, you can change the **Weekly Rest Day**, script, theme, Maghrib reminder time, and (once per month) penalty settings.
+
 ## UI Overview
 
 > No screenshots are currently committed in this repository.
