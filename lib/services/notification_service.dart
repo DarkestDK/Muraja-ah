@@ -30,6 +30,10 @@ abstract class NotificationGateway {
   });
   Future<void> cancelMaghribWarning({int? id});
   Future<String?> showTestNotification();
+  Future<void> showUpdateAvailableNotification({
+    required String version,
+    String? releaseUrl,
+  });
   Future<NotificationPermissionStatus> getPermissionStatus();
   Future<void> requestAllPermissions();
   Future<int> getPendingNotificationsCount();
@@ -39,10 +43,15 @@ class LocalNotificationGateway implements NotificationGateway {
   static const int maghribNotificationId = 9001;
   static const int maxScheduledSlots = 14;
   static const int testNotificationId = 9099;
+  static const int updateNotificationId = 9201;
   static const String channelId = 'maghrib_hifz_alert_v4';
   static const String channelName = 'Maghrib Hifz Accountability';
   static const String channelDesc =
       'Daily unique Maghrib reminders when Sabaq, Sabqi, or Manzil is incomplete';
+  static const String updateChannelId = 'app_updates_v1';
+  static const String updateChannelName = 'App Updates';
+  static const String updateChannelDesc =
+      'Notifications when a newer version of Muraja\'ah is released on GitHub';
   static const String defaultIconName = 'ic_stat_murajaah';
   static const MethodChannel _deviceChannel =
       MethodChannel('murajaah_hifz/device_info');
@@ -120,6 +129,16 @@ class LocalNotificationGateway implements NotificationGateway {
               importance: Importance.max,
               playSound: true,
               enableVibration: true,
+              showBadge: true,
+            ),
+          );
+          await androidImpl.createNotificationChannel(
+            const AndroidNotificationChannel(
+              updateChannelId,
+              updateChannelName,
+              description: updateChannelDesc,
+              importance: Importance.defaultImportance,
+              playSound: true,
               showBadge: true,
             ),
           );
@@ -307,6 +326,51 @@ class LocalNotificationGateway implements NotificationGateway {
     } catch (e) {
       debugPrint('showTestNotification failed: $e');
       return 'Could not post notification: $e';
+    }
+  }
+
+  @override
+  Future<void> showUpdateAvailableNotification({
+    required String version,
+    String? releaseUrl,
+  }) async {
+    await initialize();
+    if (!_pluginReady) return;
+    final status = await getPermissionStatus();
+    if (!status.notificationsEnabled) return;
+
+    final title = 'Muraja\'ah v$version Available';
+    const body =
+        'A newer release is available on GitHub. Open Settings to view and update.';
+    final androidDetails = AndroidNotificationDetails(
+      updateChannelId,
+      updateChannelName,
+      channelDescription: updateChannelDesc,
+      icon: _resolvedIcon,
+      importance: Importance.defaultImportance,
+      priority: Priority.defaultPriority,
+      playSound: true,
+      styleInformation: BigTextStyleInformation(
+        body,
+        contentTitle: title,
+        summaryText: 'Muraja\'ah Updates',
+      ),
+    );
+    const darwinDetails = DarwinNotificationDetails(
+      presentAlert: true,
+      presentBadge: true,
+      presentSound: true,
+    );
+    try {
+      await _plugin.show(
+        updateNotificationId,
+        title,
+        body,
+        NotificationDetails(android: androidDetails, iOS: darwinDetails),
+        payload: releaseUrl,
+      );
+    } catch (e) {
+      debugPrint('showUpdateAvailableNotification failed: $e');
     }
   }
 

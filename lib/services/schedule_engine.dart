@@ -174,6 +174,7 @@ class ScheduleEngine {
     required DateTime date,
     required QuranRepository repo,
     Map<String, Map<HifzSection, SectionLog>>? logsByDate,
+    Map<String, List<ExtraLessonLog>>? extraLessonsByDate,
   }) {
     if (logsByDate != null) {
       return computeResumedTargetForDate(
@@ -181,6 +182,7 @@ class ScheduleEngine {
         date: date,
         repo: repo,
         logsByDate: logsByDate,
+        extraLessonsByDate: extraLessonsByDate,
       );
     }
 
@@ -238,22 +240,30 @@ class ScheduleEngine {
     required DateTime date,
     required QuranRepository repo,
     required Map<String, Map<HifzSection, SectionLog>> logsByDate,
+    Map<String, List<ExtraLessonLog>>? extraLessonsByDate,
+  }) {
+    return computeTargetStateForDate(
+      plan: plan,
+      date: date,
+      repo: repo,
+      logsByDate: logsByDate,
+      extraLessonsByDate: extraLessonsByDate,
+    ).target;
+  }
+
+  /// Computes today's [DailyTarget] together with pointer state (`sabaqStep` and
+  /// `lastManzilParaId`) so extra bonus lessons can chain accurately from the
+  /// current position without disturbing today's regular assignment.
+  static ({DailyTarget target, int sabaqStep, int? lastManzilParaId})
+      computeTargetStateForDate({
+    required StudyPlan plan,
+    required DateTime date,
+    required QuranRepository repo,
+    required Map<String, Map<HifzSection, SectionLog>> logsByDate,
+    Map<String, List<ExtraLessonLog>>? extraLessonsByDate,
   }) {
     final targetDay = AppDateUtils.dateOnly(date);
     final targetKey = AppDateUtils.toDateKey(targetDay);
-    if (targetDay.weekday == plan.restWeekday) {
-      return DailyTarget(
-        dateKey: targetKey,
-        isRestDay: true,
-        activeDayIndex: -1,
-        sabaqRange: const AyahRange(0, -1),
-        sabqiParaId: plan.orderedParaIds.first,
-        sabqiRange: const AyahRange(0, -1),
-        manzilParaIds: const [],
-        manzilRanges: const [],
-      );
-    }
-
     final ordered = plan.orderedParaIds;
     final totalPlanAyahs = totalAyahsForParas(ordered, repo);
     final n = plan.activeDaysTotal.clamp(1, totalPlanAyahs);
@@ -272,12 +282,107 @@ class ScheduleEngine {
       if (cursor.weekday != plan.restWeekday) {
         final cursorKey = AppDateUtils.toDateKey(cursor);
         final dayTarget = tracker.buildTarget(cursorKey);
-        tracker.advanceFromLogs(dayTarget, logsByDate[cursorKey]);
+        final dayExtras = extraLessonsByDate?[cursorKey] ?? const [];
+        final extraSabaqCount = dayExtras
+            .where((e) => e.section == HifzSection.sabaq)
+            .length;
+        final extraManzil = dayExtras
+            .where((e) => e.section == HifzSection.manzil && e.paraId != null)
+            .toList(growable: false);
+        tracker.advanceFromLogs(
+          dayTarget,
+          logsByDate[cursorKey],
+          extraSabaqCompleted: extraSabaqCount,
+          lastExtraManzilParaId:
+              extraManzil.isNotEmpty ? extraManzil.last.paraId : null,
+        );
       }
       cursor = cursor.add(const Duration(days: 1));
     }
 
-    return tracker.buildTarget(targetKey);
+    if (targetDay.weekday == plan.restWeekday) {
+      return (
+        target: DailyTarget(
+          dateKey: targetKey,
+          isRestDay: true,
+          activeDayIndex: -1,
+          sabaqRange: const AyahRange(0, -1),
+          sabqiParaId: ordered.first,
+          sabqiRange: const AyahRange(0, -1),
+          manzilParaIds: const [],
+          manzilRanges: const [],
+        ),
+        sabaqStep: tracker.sabaqStep,
+        lastManzilParaId: tracker.lastCompletedManzilParaId,
+      );
+    }
+
+    return (
+      target: tracker.buildTarget(targetKey),
+      sabaqStep: tracker.sabaqStep,
+      lastManzilParaId: tracker.lastCompletedManzilParaId,
+    );
+  }
+
+  /// Computes the next chained extra lesson offer after today's daily target is
+  /// completed. Returns `null` when all planned Sabaq lessons in the current
+  /// cycle have already been completed.
+  static ExtraLessonOffer? computeNextExtraLessonOffer({
+    required StudyPlan plan,
+    required QuranRepository repo,
+    required DailyTarget todayTarget,
+    required int baseSabaqStep,
+    required int todayExtraSabaqCount,
+    required int? lastCompletedManzilParaId,
+    required List<ExtraLessonLog> todayExtraManzilLogs,
+  }) {
+    if (todayTarget.isRestDay) return null;
+    final ordered = plan.orderedParaIds;
+    final totalPlanAyahs = totalAyahsForParas(ordered, repo);
+    final n = plan.activeDaysTotal.clamp(1, totalPlanAyahs);
+
+    if (plan.hasSection(HifzSection.sabaq)) {
+      final nextStep = baseSabaqStep + 1 + todayExtraSabaqCount;
+      if (nextStep >= n) {
+        return null;
+      }
+      final blocks = _paraBlocks(ordered, repo);
+      final startOffset = (nextStep * totalPlanAyahs) ~/ n;
+      final endOffset = (((nextStep + 1) * totalPlanAyahs) ~/ n - 1)
+          .clamp(startOffset, totalPlanAyahs - 1);
+      final ranges = _rangesForOffsets(blocks, startOffset, endOffset);
+      if (ranges.isEmpty) return null;
+      final ayahCount = ranges.fold<int>(0, (sum, r) => sum + r.ayahCount);
+      final paraId = repo.paraForAyah(ranges.first.startAyah).id;
+      return ExtraLessonOffer(
+        section: HifzSection.sabaq,
+        stepIndex: nextStep,
+        extraNumber: todayExtraSabaqCount + 1,
+        ranges: ranges,
+        ayahCount: ayahCount,
+        paraId: paraId,
+      );
+    }
+
+    if (plan.hasSection(HifzSection.manzil) &&
+        todayTarget.manzilParaIds.isNotEmpty) {
+      final lastPara = todayExtraManzilLogs.isNotEmpty
+          ? (todayExtraManzilLogs.last.paraId ?? todayTarget.manzilParaIds.first)
+          : todayTarget.manzilParaIds.first;
+      final nextPara = _nextManzilPara(ordered, lastPara) ?? ordered.first;
+      final p = repo.paraById(nextPara);
+      final range = AyahRange(p.startAyah, p.endAyah);
+      return ExtraLessonOffer(
+        section: HifzSection.manzil,
+        stepIndex: todayExtraManzilLogs.length + 1,
+        extraNumber: todayExtraManzilLogs.length + 1,
+        ranges: [range],
+        ayahCount: range.ayahCount,
+        paraId: nextPara,
+      );
+    }
+
+    return null;
   }
 
   static DailyTarget _buildTargetForStep({
@@ -591,15 +696,17 @@ class ProgressPointerTracker {
 
   void advanceFromLogs(
     DailyTarget dayTarget,
-    Map<HifzSection, SectionLog>? dayLogs,
-  ) {
+    Map<HifzSection, SectionLog>? dayLogs, {
+    int extraSabaqCompleted = 0,
+    int? lastExtraManzilParaId,
+  }) {
     if (dayTarget.isRestDay) return;
 
     if (dayTarget.hasAssignmentFor(HifzSection.sabaq)) {
       final done =
           dayLogs?[HifzSection.sabaq]?.status == DayStatus.completed;
       if (done) {
-        sabaqStep++;
+        sabaqStep += 1 + (extraSabaqCompleted > 0 ? extraSabaqCompleted : 0);
         _resumedSabaq = false;
       } else {
         _resumedSabaq = true;
@@ -625,7 +732,7 @@ class ProgressPointerTracker {
       final done =
           dayLogs?[HifzSection.manzil]?.status == DayStatus.completed;
       if (done) {
-        lastCompletedManzilParaId = assignedPara;
+        lastCompletedManzilParaId = lastExtraManzilParaId ?? assignedPara;
         pendingManzilParaId = null;
         _resumedManzil = false;
       } else {

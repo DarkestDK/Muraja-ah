@@ -119,6 +119,61 @@ class HomeDashboardScreen extends StatelessWidget {
         child: ListView(
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
           children: [
+            if (state.visibleUpdateBanner != null)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 14),
+                child: Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: c.emeraldLight,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: c.emerald.withValues(alpha: 0.35)),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(Icons.system_update_rounded, color: c.emerald),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Update Available · v${state.visibleUpdateBanner!.version}',
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w800,
+                                color: c.emerald,
+                              ),
+                            ),
+                            Text(
+                              'A newer release is ready on GitHub.',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: c.ink,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () {
+                          AppState.openExternalUrl(
+                            state.visibleUpdateBanner!.htmlUrl,
+                          );
+                        },
+                        child: const Text('Update'),
+                      ),
+                      IconButton(
+                        tooltip: 'Dismiss',
+                        visualDensity: VisualDensity.compact,
+                        icon: Icon(Icons.close, size: 18, color: c.inkMuted),
+                        onPressed: state.dismissAvailableUpdate,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+
             if (state.showMaghribUrgentBanner && incompleteSections.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.only(bottom: 14),
@@ -341,6 +396,132 @@ class HomeDashboardScreen extends StatelessWidget {
                 ),
               );
             }),
+
+            if (state.isDailyTargetCompleted) ...[
+              const SizedBox(height: 6),
+              _ExtraLessonDashboardCard(state: state),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ExtraLessonDashboardCard extends StatelessWidget {
+  final AppState state;
+
+  const _ExtraLessonDashboardCard({required this.state});
+
+  @override
+  Widget build(BuildContext context) {
+    final c = AppColors.of(context);
+    final offer = state.nextExtraLessonOffer;
+    final doneToday = state.extraLessonsCompletedTodayCount;
+
+    if (offer == null) {
+      return Card(
+        color: c.emeraldLight,
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Row(
+            children: [
+              Icon(Icons.verified_rounded, color: c.emerald),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  doneToday > 0
+                      ? 'Daily target + $doneToday extra ${doneToday == 1 ? 'lesson' : 'lessons'} complete! All lessons in your plan are finished.'
+                      : 'Daily target complete! All lessons in your plan are finished.',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: c.emerald,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    final summary = offer.section == HifzSection.manzil
+        ? 'Para ${offer.paraId} · ${offer.ayahCount} ayahs'
+        : '${state.repo.formatRangeSummary(offer.startAyah, offer.endAyah)} · ${offer.ayahCount} ayahs';
+
+    return Card(
+      color: c.emeraldLight,
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.auto_awesome_rounded, size: 18, color: c.emerald),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    doneToday == 0
+                        ? 'Daily Target Complete!'
+                        : '$doneToday Extra ${doneToday == 1 ? 'Lesson' : 'Lessons'} Done Today',
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w800,
+                      color: c.emerald,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Want to memorize Extra Lesson #${offer.extraNumber}? Tomorrow\'s regular lesson will still be scheduled separately.',
+              style: TextStyle(fontSize: 12, color: c.ink, height: 1.35),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Next (${offer.section.title}): $summary',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                color: c.ink,
+              ),
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: ElevatedButton.icon(
+                    onPressed: () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => QuranReaderScreen(
+                            state: state,
+                            section: offer.section,
+                            initialAyah: offer.startAyah,
+                            highlightStartAyah: offer.startAyah,
+                            highlightEndAyah: offer.endAyah,
+                            manzilRanges: offer.ranges,
+                            extraLessonOffer: offer,
+                          ),
+                        ),
+                      );
+                    },
+                    icon: const Icon(Icons.menu_book_rounded, size: 17),
+                    label: const Text('Memorize Next'),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                OutlinedButton(
+                  onPressed: () async {
+                    await state.completeNextExtraLesson();
+                  },
+                  child: const Text('Mark Done'),
+                ),
+              ],
+            ),
           ],
         ),
       ),

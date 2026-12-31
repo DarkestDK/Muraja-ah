@@ -260,7 +260,7 @@ class _SectionDetailScreenState extends State<SectionDetailScreen> {
                       ),
                     ),
                     const SizedBox(height: 8),
-                    if (isCompletedToday)
+                    if (isCompletedToday) ...[
                       Container(
                         width: double.infinity,
                         padding: const EdgeInsets.symmetric(
@@ -286,8 +286,16 @@ class _SectionDetailScreenState extends State<SectionDetailScreen> {
                             ),
                           ],
                         ),
-                      )
-                    else
+                      ),
+                      if (state.isDailyTargetCompleted &&
+                          state.nextExtraLessonOffer?.section == section) ...[
+                        const SizedBox(height: 10),
+                        _ExtraLessonSectionBanner(
+                          state: state,
+                          offer: state.nextExtraLessonOffer!,
+                        ),
+                      ],
+                    ] else
                       SizedBox(
                         width: double.infinity,
                         child: OutlinedButton.icon(
@@ -301,6 +309,44 @@ class _SectionDetailScreenState extends State<SectionDetailScreen> {
                                   );
                                   if (!confirmed) return;
                                   await state.markTodayCompleted(section);
+                                  if (!context.mounted) return;
+                                  final nextOffer = state.nextExtraLessonOffer;
+                                  if (state.isDailyTargetCompleted &&
+                                      nextOffer != null) {
+                                    ScaffoldMessenger.of(context)
+                                      ..clearSnackBars()
+                                      ..showSnackBar(
+                                        SnackBar(
+                                          duration: const Duration(seconds: 4),
+                                          content: Text(
+                                            'Daily target complete! Ready for Extra Lesson #${nextOffer.extraNumber}?',
+                                          ),
+                                          action: SnackBarAction(
+                                            label: 'Memorize',
+                                            onPressed: () {
+                                              Navigator.of(context).push(
+                                                MaterialPageRoute(
+                                                  builder: (_) =>
+                                                      QuranReaderScreen(
+                                                    state: state,
+                                                    section: nextOffer.section,
+                                                    initialAyah:
+                                                        nextOffer.startAyah,
+                                                    highlightStartAyah:
+                                                        nextOffer.startAyah,
+                                                    highlightEndAyah:
+                                                        nextOffer.endAyah,
+                                                    manzilRanges:
+                                                        nextOffer.ranges,
+                                                    extraLessonOffer: nextOffer,
+                                                  ),
+                                                ),
+                                              );
+                                            },
+                                          ),
+                                        ),
+                                      );
+                                  }
                                 },
                           icon: Icon(
                             isUnlocked
@@ -758,6 +804,88 @@ class _StatusChip extends StatelessWidget {
           fontWeight: FontWeight.w700,
           color: fg,
         ),
+      ),
+    );
+  }
+}
+
+class _ExtraLessonSectionBanner extends StatelessWidget {
+  final AppState state;
+  final ExtraLessonOffer offer;
+
+  const _ExtraLessonSectionBanner({
+    required this.state,
+    required this.offer,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final c = AppColors.of(context);
+    final summary = offer.section == HifzSection.manzil
+        ? 'Para ${offer.paraId} · ${offer.ayahCount} ayahs'
+        : '${state.repo.formatRangeSummary(offer.startAyah, offer.endAyah)} · ${offer.ayahCount} ayahs';
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: c.surfaceMuted,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: c.emerald.withValues(alpha: 0.35)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Extra Lesson #${offer.extraNumber}',
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w800,
+              color: c.emerald,
+            ),
+          ),
+          const SizedBox(height: 3),
+          Text(
+            summary,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: c.ink,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: ElevatedButton.icon(
+                  onPressed: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => QuranReaderScreen(
+                          state: state,
+                          section: offer.section,
+                          initialAyah: offer.startAyah,
+                          highlightStartAyah: offer.startAyah,
+                          highlightEndAyah: offer.endAyah,
+                          manzilRanges: offer.ranges,
+                          extraLessonOffer: offer,
+                        ),
+                      ),
+                    );
+                  },
+                  icon: const Icon(Icons.menu_book_rounded, size: 17),
+                  label: const Text('Memorize Next'),
+                ),
+              ),
+              const SizedBox(width: 8),
+              OutlinedButton(
+                onPressed: () async {
+                  await state.completeNextExtraLesson();
+                },
+                child: const Text('Mark Done'),
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }

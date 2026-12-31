@@ -5,6 +5,7 @@ import '../services/app_state.dart';
 import '../services/backup_service.dart';
 import '../services/maghrib_calculator.dart';
 import '../services/notification_service.dart';
+import '../services/update_service.dart';
 import '../theme/app_theme.dart';
 import '../utils/date_utils.dart';
 import '../widgets/script_switcher.dart';
@@ -440,6 +441,55 @@ class _SettingsScreenState extends State<SettingsScreen>
           const SnackBar(
             duration: Duration(seconds: 2),
             content: Text('GitHub link copied to clipboard.'),
+          ),
+        );
+    }
+  }
+
+  Future<void> _checkForUpdatesNow() async {
+    final result = await widget.state.checkForUpdates(manual: true);
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.of(context)..clearSnackBars();
+    switch (result.status) {
+      case UpdateCheckStatus.updateAvailable:
+        messenger.showSnackBar(
+          SnackBar(
+            duration: const Duration(seconds: 4),
+            content: Text('New version v${result.release!.version} available!'),
+            action: SnackBarAction(
+              label: 'View',
+              onPressed: () => _openReleaseUrl(result.release!.htmlUrl),
+            ),
+          ),
+        );
+      case UpdateCheckStatus.upToDate:
+        messenger.showSnackBar(
+          SnackBar(
+            duration: const Duration(seconds: 2),
+            content: Text('You are up to date (v${result.currentVersion}).'),
+          ),
+        );
+      case UpdateCheckStatus.error:
+        messenger.showSnackBar(
+          SnackBar(
+            duration: const Duration(seconds: 3),
+            content: Text(result.errorMessage ?? 'Could not check for updates.'),
+          ),
+        );
+    }
+  }
+
+  Future<void> _openReleaseUrl(String url) async {
+    final launched = await AppState.openExternalUrl(url);
+    if (!launched && mounted) {
+      await Clipboard.setData(ClipboardData(text: url));
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(
+          const SnackBar(
+            duration: Duration(seconds: 2),
+            content: Text('Release link copied to clipboard.'),
           ),
         );
     }
@@ -918,7 +968,141 @@ class _SettingsScreenState extends State<SettingsScreen>
               ),
               const SizedBox(height: 20),
 
-              // 6. About Me
+              // 6. App Updates
+              _sectionLabel('App Updates', c),
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(
+                          'Automatic Update',
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
+                            color: c.ink,
+                          ),
+                        ),
+                        subtitle: Text(
+                          widget.state.autoUpdateEnabled
+                              ? 'Checks GitHub Releases every Monday at 12:00 AM'
+                              : 'Weekly automatic update checks disabled',
+                          style: TextStyle(fontSize: 12, color: c.inkMuted),
+                        ),
+                        value: widget.state.autoUpdateEnabled,
+                        activeThumbColor: c.emeraldButton,
+                        onChanged: widget.state.setAutoUpdateEnabled,
+                      ),
+                      const Divider(height: 16),
+                      Text(
+                        'Current version: v${widget.state.currentAppVersion}',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: c.ink,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        'Last checked: ${_formatBackupTimestamp(widget.state.updateLastCheckedAt)}',
+                        style: TextStyle(fontSize: 11, color: c.inkMuted),
+                      ),
+                      if (widget.state.autoUpdateEnabled) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          'Next check: ${AppDateUtils.formatShortDate(widget.state.nextUpdateCheckAt)}, 12:00 AM',
+                          style: TextStyle(fontSize: 11, color: c.inkMuted),
+                        ),
+                      ],
+                      if (widget.state.availableUpdate != null) ...[
+                        const SizedBox(height: 10),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: c.emeraldLight,
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                Icons.system_update_rounded,
+                                size: 18,
+                                color: c.emerald,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  'Update available: v${widget.state.availableUpdate!.version}',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                    color: c.emerald,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ] else if (widget.state.updateLastError != null &&
+                          widget.state.updateLastError!.isNotEmpty) ...[
+                        const SizedBox(height: 6),
+                        Text(
+                          widget.state.updateLastError!,
+                          style: TextStyle(fontSize: 11, color: c.crimson),
+                        ),
+                      ],
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: widget.state.updateChecking
+                                  ? null
+                                  : _checkForUpdatesNow,
+                              icon: widget.state.updateChecking
+                                  ? const SizedBox(
+                                      width: 14,
+                                      height: 14,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    )
+                                  : const Icon(Icons.refresh_rounded, size: 17),
+                              label: Text(
+                                widget.state.updateChecking
+                                    ? 'Checking...'
+                                    : 'Check Now',
+                              ),
+                            ),
+                          ),
+                          if (widget.state.availableUpdate != null) ...[
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: ElevatedButton.icon(
+                                onPressed: () => _openReleaseUrl(
+                                  widget.state.availableUpdate!.htmlUrl,
+                                ),
+                                icon: const Icon(
+                                  Icons.open_in_new_rounded,
+                                  size: 16,
+                                ),
+                                label: const Text('Update'),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 20),
+
+              // 7. About Me
               _sectionLabel('About Me', c),
               Card(
                 child: ListTile(

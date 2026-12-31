@@ -14,6 +14,7 @@ class QuranReaderScreen extends StatefulWidget {
   final int highlightStartAyah;
   final int highlightEndAyah;
   final List<AyahRange>? manzilRanges;
+  final ExtraLessonOffer? extraLessonOffer;
 
   const QuranReaderScreen({
     super.key,
@@ -23,6 +24,7 @@ class QuranReaderScreen extends StatefulWidget {
     required this.highlightStartAyah,
     required this.highlightEndAyah,
     this.manzilRanges,
+    this.extraLessonOffer,
   });
 
   @override
@@ -105,9 +107,11 @@ class _QuranReaderScreenState extends State<QuranReaderScreen> {
       builder: (context, _) {
         final script = widget.state.selectedScript;
         final pages = widget.state.repo.pagesFor(script);
-        final isCompleted =
+        final isExtra = widget.extraLessonOffer != null;
+        final isCompleted = !isExtra &&
             widget.state.statusForToday(widget.section) == DayStatus.completed;
-        final isUnlocked = widget.state.isSectionUnlocked(widget.section);
+        final isUnlocked =
+            isExtra || widget.state.isSectionUnlocked(widget.section);
 
         return PopScope(
           onPopInvokedWithResult: (didPop, _) {
@@ -120,7 +124,11 @@ class _QuranReaderScreenState extends State<QuranReaderScreen> {
               title: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('${widget.section.title} Reader'),
+                  Text(
+                    isExtra
+                        ? 'Extra Lesson #${widget.extraLessonOffer!.extraNumber}'
+                        : '${widget.section.title} Reader',
+                  ),
                   Text(
                     _focusTargetOnly
                         ? 'Target Focus'
@@ -240,6 +248,12 @@ class _QuranReaderScreenState extends State<QuranReaderScreen> {
                                   onPressed: !isUnlocked
                                       ? null
                                       : () async {
+                                          if (isExtra) {
+                                            await _completeExtraAndChain(
+                                              context,
+                                            );
+                                            return;
+                                          }
                                           final confirmed =
                                               await confirmMarkComplete(
                                             context,
@@ -252,17 +266,30 @@ class _QuranReaderScreenState extends State<QuranReaderScreen> {
                                             widget.section,
                                           );
                                           if (!ok || !context.mounted) return;
-                                          ScaffoldMessenger.of(context)
-                                            ..clearSnackBars()
-                                            ..showSnackBar(
-                                              SnackBar(
-                                                duration:
-                                                    const Duration(seconds: 2),
-                                                content: Text(
-                                                  '${widget.section.title} completed.',
-                                                ),
-                                              ),
+                                          final nextOffer =
+                                              widget.state.nextExtraLessonOffer;
+                                          if (widget.state
+                                                  .isDailyTargetCompleted &&
+                                              nextOffer != null) {
+                                            _promptNextExtraLesson(
+                                              context,
+                                              nextOffer,
+                                              title: 'Daily Target Complete!',
                                             );
+                                          } else {
+                                            ScaffoldMessenger.of(context)
+                                              ..clearSnackBars()
+                                              ..showSnackBar(
+                                                SnackBar(
+                                                  duration: const Duration(
+                                                    seconds: 2,
+                                                  ),
+                                                  content: Text(
+                                                    '${widget.section.title} completed.',
+                                                  ),
+                                                ),
+                                              );
+                                          }
                                         },
                                   icon: Icon(
                                     isUnlocked
@@ -270,9 +297,11 @@ class _QuranReaderScreenState extends State<QuranReaderScreen> {
                                         : Icons.lock_outline,
                                   ),
                                   label: Text(
-                                    isUnlocked
-                                        ? 'Mark ${widget.section.title} Done'
-                                        : 'Locked',
+                                    isExtra
+                                        ? 'Done · Extra #${widget.extraLessonOffer!.extraNumber}'
+                                        : (isUnlocked
+                                            ? 'Mark ${widget.section.title} Done'
+                                            : 'Locked'),
                                   ),
                                 ),
                         ),
@@ -286,6 +315,84 @@ class _QuranReaderScreenState extends State<QuranReaderScreen> {
         );
       },
     );
+  }
+
+  Future<void> _completeExtraAndChain(BuildContext context) async {
+    final logged = await widget.state.completeNextExtraLesson();
+    if (logged == null || !context.mounted) return;
+    final nextOffer = widget.state.nextExtraLessonOffer;
+    if (nextOffer == null) {
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(
+          const SnackBar(
+            duration: Duration(seconds: 3),
+            content: Text('Extra lesson completed! All plan lessons finished.'),
+          ),
+        );
+      Navigator.of(context).pop();
+      return;
+    }
+    _promptNextExtraLesson(
+      context,
+      nextOffer,
+      title: 'Extra Lesson #${widget.extraLessonOffer!.extraNumber} Done!',
+      replaceCurrent: true,
+    );
+  }
+
+  Future<void> _promptNextExtraLesson(
+    BuildContext context,
+    ExtraLessonOffer nextOffer, {
+    required String title,
+    bool replaceCurrent = false,
+  }) async {
+    final summary = nextOffer.section == HifzSection.manzil
+        ? 'Para ${nextOffer.paraId} · ${nextOffer.ayahCount} ayahs'
+        : '${widget.state.repo.formatRangeSummary(nextOffer.startAyah, nextOffer.endAyah)} · ${nextOffer.ayahCount} ayahs';
+    final goNext = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: Text(
+          'Would you like to memorize Extra Lesson #${nextOffer.extraNumber} now?\n\n'
+          '$summary\n\n'
+          'Tomorrow\'s regular scheduled lesson will remain unchanged.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Not Now'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Memorize Next'),
+          ),
+        ],
+      ),
+    );
+    if (!context.mounted) return;
+    final nav = Navigator.of(context);
+    if (goNext == true) {
+      final route = MaterialPageRoute(
+        builder: (_) => QuranReaderScreen(
+          state: widget.state,
+          section: nextOffer.section,
+          initialAyah: nextOffer.startAyah,
+          highlightStartAyah: nextOffer.startAyah,
+          highlightEndAyah: nextOffer.endAyah,
+          manzilRanges: nextOffer.ranges,
+          extraLessonOffer: nextOffer,
+        ),
+      );
+      if (replaceCurrent) {
+        nav.pushReplacement(route);
+      } else {
+        nav.push(route);
+      }
+    } else if (replaceCurrent) {
+      nav.pop();
+    }
   }
 
   Widget _buildMushafPage(

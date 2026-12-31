@@ -13,7 +13,7 @@ class DatabaseService {
     final dbPath = customPath ?? p.join(await getDatabasesPath(), 'murajaah_hifz.db');
     _db = await openDatabase(
       dbPath,
-      version: 5,
+      version: 6,
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE study_plan (
@@ -81,6 +81,19 @@ class DatabaseService {
           CREATE TABLE app_prefs (
             key TEXT PRIMARY KEY,
             value TEXT NOT NULL
+          )
+        ''');
+
+        await db.execute('''
+          CREATE TABLE extra_lessons (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            date_key TEXT NOT NULL,
+            section TEXT NOT NULL,
+            step_index INTEGER NOT NULL,
+            ayah_count INTEGER NOT NULL,
+            completed_at TEXT NOT NULL,
+            para_id INTEGER,
+            UNIQUE (date_key, section, step_index)
           )
         ''');
       },
@@ -164,6 +177,20 @@ class DatabaseService {
               "ALTER TABLE study_plan ADD COLUMN plan_direction TEXT NOT NULL DEFAULT 'first_to_last'",
             );
           }
+        }
+        if (oldVersion < 6) {
+          await db.execute('''
+            CREATE TABLE IF NOT EXISTS extra_lessons (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              date_key TEXT NOT NULL,
+              section TEXT NOT NULL,
+              step_index INTEGER NOT NULL,
+              ayah_count INTEGER NOT NULL,
+              completed_at TEXT NOT NULL,
+              para_id INTEGER,
+              UNIQUE (date_key, section, step_index)
+            )
+          ''');
         }
       },
     );
@@ -334,6 +361,38 @@ class DatabaseService {
     };
   }
 
+  // --- Extra Lessons ---
+
+  Future<List<ExtraLessonLog>> getAllExtraLessons() async {
+    final db = await database;
+    final rows = await db.query(
+      'extra_lessons',
+      orderBy: 'date_key ASC, step_index ASC, id ASC',
+    );
+    return rows.map(ExtraLessonLog.fromMap).toList(growable: false);
+  }
+
+  Future<List<ExtraLessonLog>> getExtraLessonsForDate(String dateKey) async {
+    final db = await database;
+    final rows = await db.query(
+      'extra_lessons',
+      where: 'date_key = ?',
+      whereArgs: [dateKey],
+      orderBy: 'step_index ASC, id ASC',
+    );
+    return rows.map(ExtraLessonLog.fromMap).toList(growable: false);
+  }
+
+  Future<ExtraLessonLog> insertExtraLesson(ExtraLessonLog log) async {
+    final db = await database;
+    final id = await db.insert(
+      'extra_lessons',
+      log.toMap(),
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+    return log.copyWith(id: id);
+  }
+
   // --- Backup & Restore ---
 
   Future<List<FineRecord>> getAllFines() async {
@@ -348,12 +407,14 @@ class DatabaseService {
     final fines = await getAllFines();
     final notes = await getNotes();
     final prefs = await getAllPrefs();
+    final extras = await getAllExtraLessons();
     return {
       'studyPlan': plan?.toMap(),
       'sectionLogs': logs.map((l) => l.toMap()).toList(growable: false),
       'fines': fines.map((f) => f.toMap()).toList(growable: false),
       'notes': notes.map((n) => n.toMap()).toList(growable: false),
       'appPrefs': prefs,
+      'extraLessons': extras.map((e) => e.toMap()).toList(growable: false),
     };
   }
 
@@ -363,6 +424,7 @@ class DatabaseService {
     required List<FineRecord> fines,
     required List<HifzNote> notes,
     required Map<String, String> appPrefs,
+    List<ExtraLessonLog> extraLessons = const [],
   }) async {
     final db = await database;
     await db.transaction((txn) async {
@@ -371,6 +433,7 @@ class DatabaseService {
       await txn.delete('fines');
       await txn.delete('notes');
       await txn.delete('app_prefs');
+      await txn.delete('extra_lessons');
 
       if (studyPlan != null) {
         await txn.insert(
@@ -402,6 +465,14 @@ class DatabaseService {
         await txn.insert(
           'app_prefs',
           {'key': entry.key, 'value': entry.value},
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      }
+      for (final extra in extraLessons) {
+        final map = Map<String, Object?>.from(extra.toMap())..remove('id');
+        await txn.insert(
+          'extra_lessons',
+          map,
           conflictAlgorithm: ConflictAlgorithm.replace,
         );
       }

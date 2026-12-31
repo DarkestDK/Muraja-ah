@@ -683,3 +683,90 @@ class HifzNote {
     );
   }
 }
+
+class ExtraLessonLog {
+  final int? id;
+  final String dateKey;
+  final HifzSection section;
+  final int stepIndex; // 0-based plan step index (or paraId - 1 for Manzil-only)
+  final int ayahCount;
+  final String completedAt;
+  final int? paraId;
+
+  const ExtraLessonLog({
+    this.id,
+    required this.dateKey,
+    required this.section,
+    required this.stepIndex,
+    required this.ayahCount,
+    required this.completedAt,
+    this.paraId,
+  });
+
+  ExtraLessonLog copyWith({
+    int? id,
+    String? dateKey,
+    HifzSection? section,
+    int? stepIndex,
+    int? ayahCount,
+    String? completedAt,
+    int? paraId,
+  }) {
+    return ExtraLessonLog(
+      id: id ?? this.id,
+      dateKey: dateKey ?? this.dateKey,
+      section: section ?? this.section,
+      stepIndex: stepIndex ?? this.stepIndex,
+      ayahCount: ayahCount ?? this.ayahCount,
+      completedAt: completedAt ?? this.completedAt,
+      paraId: paraId ?? this.paraId,
+    );
+  }
+
+  Map<String, Object?> toMap() => {
+        if (id != null) 'id': id,
+        'date_key': dateKey,
+        'section': section.id,
+        'step_index': stepIndex,
+        'ayah_count': ayahCount,
+        'completed_at': completedAt,
+        'para_id': paraId,
+      };
+
+  factory ExtraLessonLog.fromMap(Map<String, Object?> map) {
+    return ExtraLessonLog(
+      id: (map['id'] as num?)?.toInt(),
+      dateKey: map['date_key'] as String,
+      section: HifzSection.fromId(map['section'] as String),
+      stepIndex: (map['step_index'] as num).toInt(),
+      ayahCount: (map['ayah_count'] as num).toInt(),
+      completedAt: map['completed_at'] as String,
+      paraId: (map['para_id'] as num?)?.toInt(),
+    );
+  }
+}
+
+class ExtraLessonOffer {
+  final HifzSection section;
+  final int stepIndex;
+  final int extraNumber; // 1-based extra count for today (e.g. #1, #2, #3)
+  final List<AyahRange> ranges;
+  final int ayahCount;
+  final int paraId;
+
+  const ExtraLessonOffer({
+    required this.section,
+    required this.stepIndex,
+    required this.extraNumber,
+    required this.ranges,
+    required this.ayahCount,
+    required this.paraId,
+  });
+
+  AyahRange get primaryRange =>
+      ranges.isNotEmpty ? ranges.first : const AyahRange(0, -1);
+
+  int get startAyah => primaryRange.startAyah;
+  int get endAyah =>
+      ranges.isNotEmpty ? ranges.last.endAyah : primaryRange.endAyah;
+}

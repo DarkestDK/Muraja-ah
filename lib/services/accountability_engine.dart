@@ -51,6 +51,12 @@ class AccountabilityEngine {
       planDirection: plan.planDirection,
     );
 
+    final allExtras = await db.getAllExtraLessons();
+    final extrasByDate = <String, List<ExtraLessonLog>>{};
+    for (final e in allExtras) {
+      (extrasByDate[e.dateKey] ??= []).add(e);
+    }
+
     DateTime cursor = start;
     while (!cursor.isAfter(yesterday)) {
       final dateKey = AppDateUtils.toDateKey(cursor);
@@ -113,7 +119,19 @@ class AccountabilityEngine {
             );
           }
         }
-        tracker.advanceFromLogs(target, existingLogs);
+        final dayExtras = extrasByDate[dateKey] ?? const [];
+        final extraSabaqCount =
+            dayExtras.where((e) => e.section == HifzSection.sabaq).length;
+        final extraManzil = dayExtras
+            .where((e) => e.section == HifzSection.manzil && e.paraId != null)
+            .toList(growable: false);
+        tracker.advanceFromLogs(
+          target,
+          existingLogs,
+          extraSabaqCompleted: extraSabaqCount,
+          lastExtraManzilParaId:
+              extraManzil.isNotEmpty ? extraManzil.last.paraId : null,
+        );
       }
 
       cursor = cursor.add(const Duration(days: 1));

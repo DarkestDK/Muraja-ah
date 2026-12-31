@@ -21,6 +21,7 @@ class ParsedBackup {
   final List<FineRecord> fines;
   final List<HifzNote> notes;
   final Map<String, String> appPrefs;
+  final List<ExtraLessonLog> extraLessons;
 
   const ParsedBackup({
     required this.exportedAt,
@@ -29,12 +30,15 @@ class ParsedBackup {
     required this.fines,
     required this.notes,
     required this.appPrefs,
+    this.extraLessons = const [],
   });
 
   String get summaryText {
     final parts = <String>[
       if (studyPlan != null) 'Plan (${studyPlan!.targetDays}d)',
       '${sectionLogs.length} ${sectionLogs.length == 1 ? 'log' : 'logs'}',
+      if (extraLessons.isNotEmpty)
+        '${extraLessons.length} ${extraLessons.length == 1 ? 'extra lesson' : 'extra lessons'}',
       '${fines.length} ${fines.length == 1 ? 'fine' : 'fines'}',
       '${notes.length} ${notes.length == 1 ? 'note' : 'notes'}',
     ];
@@ -88,7 +92,7 @@ class AutoBackupFolderInfo {
 
 class BackupService {
   static const String appSignature = 'murajaah_hifz';
-  static const int currentSchemaVersion = 2;
+  static const int currentSchemaVersion = 3;
   static const String autoBackupFolderName = "Muraja'ah";
   static const String autoBackupFileName = 'murajaah_auto_backup.json';
   static const MethodChannel _channel = MethodChannel('murajaah_hifz/backup');
@@ -110,6 +114,7 @@ class BackupService {
       'fines': dbData['fines'] ?? const [],
       'notes': dbData['notes'] ?? const [],
       'appPrefs': dbData['appPrefs'] ?? const {},
+      'extraLessons': dbData['extraLessons'] ?? const [],
     };
     return const JsonEncoder.withIndent('  ').convert(payload);
   }
@@ -207,6 +212,17 @@ class BackupService {
         }
       }
 
+      final extraLessons = <ExtraLessonLog>[];
+      final rawExtras = decoded['extraLessons'];
+      if (rawExtras is List) {
+        for (final item in rawExtras) {
+          if (item is! Map<String, dynamic>) {
+            throw const BackupFormatException('Invalid extraLessons entry.');
+          }
+          extraLessons.add(ExtraLessonLog.fromMap(item));
+        }
+      }
+
       return ParsedBackup(
         exportedAt: (decoded['exportedAt'] as String?) ?? '',
         studyPlan: plan,
@@ -214,6 +230,7 @@ class BackupService {
         fines: fines,
         notes: notes,
         appPrefs: prefs,
+        extraLessons: extraLessons,
       );
     } on BackupFormatException {
       rethrow;

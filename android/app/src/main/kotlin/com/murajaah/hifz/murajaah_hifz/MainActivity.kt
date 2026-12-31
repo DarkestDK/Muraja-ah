@@ -45,6 +45,15 @@ class MainActivity : FlutterActivity() {
         ).setMethodCallHandler { call, result ->
             when (call.method) {
                 "getLocalTimezone" -> result.success(TimeZone.getDefault().id)
+                "getAppVersion" -> {
+                    try {
+                        @Suppress("DEPRECATION")
+                        val info = packageManager.getPackageInfo(packageName, 0)
+                        result.success(info.versionName ?: "1.0.1")
+                    } catch (_: Exception) {
+                        result.success("1.0.1")
+                    }
+                }
                 "openUrl" -> {
                     val url = call.argument<String>("url")
                     if (url.isNullOrBlank()) {

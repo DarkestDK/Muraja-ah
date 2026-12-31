@@ -8,6 +8,7 @@ import 'package:murajaah_hifz/models/quran_models.dart';
 import 'package:murajaah_hifz/screens/quran_reader_screen.dart';
 import 'package:murajaah_hifz/services/app_state.dart';
 import 'package:murajaah_hifz/services/database_service.dart';
+import 'package:murajaah_hifz/services/update_service.dart';
 import 'package:murajaah_hifz/theme/app_theme.dart';
 import 'package:murajaah_hifz/widgets/section_progress_chart.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -32,7 +33,9 @@ void main() {
       repo: repo,
       notifications: FakeNotificationGateway(),
       clock: () => DateTime(2026, 12, 8, 13, 0),
+      releaseFetcher: () async => null,
     );
+    addTearDown(state.dispose);
     await state.initialize();
 
     await tester.pumpWidget(MurajaahApp(state: state));
@@ -199,7 +202,9 @@ void main() {
       repo: repo,
       notifications: FakeNotificationGateway(),
       clock: () => fakeNow,
+      releaseFetcher: () async => null,
     );
+    addTearDown(state.dispose);
     await state.initialize();
 
     await tester.pumpWidget(MurajaahApp(state: state));
@@ -281,7 +286,9 @@ void main() {
       repo: repo,
       notifications: FakeNotificationGateway(),
       clock: () => DateTime(2026, 12, 8, 13, 0),
+      releaseFetcher: () async => null,
     );
+    addTearDown(state.dispose);
     await state.initialize();
     await state.saveNote(
       title: 'Note One',
@@ -402,7 +409,9 @@ void main() {
       repo: repo,
       notifications: FakeNotificationGateway(),
       clock: () => DateTime(2026, 12, 8, 13, 0),
+      releaseFetcher: () async => null,
     );
+    addTearDown(state.dispose);
     await state.initialize();
 
     await tester.pumpWidget(MurajaahApp(state: state));
@@ -462,7 +471,9 @@ void main() {
       repo: repo,
       notifications: FakeNotificationGateway(),
       clock: () => DateTime(2026, 12, 8, 13, 0),
+      releaseFetcher: () async => null,
     );
+    addTearDown(state.dispose);
     await state.initialize();
 
     await tester.pumpWidget(MurajaahApp(state: state));
@@ -532,7 +543,9 @@ void main() {
       repo: repo,
       notifications: FakeNotificationGateway(),
       clock: () => DateTime(2026, 12, 8, 13, 0),
+      releaseFetcher: () async => null,
     );
+    addTearDown(state.dispose);
     await state.initialize();
 
     // Start on Page 4 (Al-Baqarah full 16-line IndoPak page & 15-line Uthmani page, ayahIdx 24)
@@ -632,7 +645,9 @@ void main() {
       repo: repo,
       notifications: FakeNotificationGateway(),
       clock: () => DateTime(2026, 12, 11, 10, 0),
+      releaseFetcher: () async => null,
     );
+    addTearDown(state.dispose);
     await state.initialize();
 
     await tester.pumpWidget(MurajaahApp(state: state));
@@ -677,11 +692,13 @@ void main() {
         repo: repo,
         notifications: FakeNotificationGateway(),
         clock: () => DateTime(2026, 12, 11, 10, 0),
+        releaseFetcher: () async => null,
         backupFinder: () async => (
           content: backupJson,
           location: "Documents/Muraja'ah/murajaah_auto_backup.json",
         ),
       );
+      addTearDown(freshState.dispose);
       await freshState.initialize();
       expect(freshState.hasOnboarded, isFalse);
       expect(freshState.pendingRestoreBackup, isNotNull);
@@ -690,9 +707,91 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Restore Previous Backup?'), findsOneWidget);
+    expect(
+      find.textContaining(
+        'Kya aap apna previous backup restore karke wahin se apna learning progress continue karna chahte hain?',
+      ),
+      findsOneWidget,
+    );
     await tester.tap(find.text('Restore'));
     await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 200)));
     await tester.pumpAndSettle();
     expect(find.text('Muraja\'ah'), findsOneWidget);
+  });
+
+  testWidgets('Automatic Update toggle, update banner, and chained extra lesson UI work seamlessly',
+      (WidgetTester tester) async {
+    final repo = loadRepoFromDisk();
+    final db = DatabaseService(customPath: inMemoryDatabasePath);
+    addTearDown(() async => db.close());
+
+    await db.saveStudyPlan(
+      const StudyPlan(
+        targetDays: 30,
+        restWeekday: DateTime.sunday,
+        startDateKey: '2026-12-08',
+        activeDaysTotal: 26,
+        enabledSections: [HifzSection.sabaq],
+        penaltiesEnabled: false,
+      ),
+    );
+
+    final state = AppState(
+      db: db,
+      repo: repo,
+      notifications: FakeNotificationGateway(),
+      clock: () => DateTime(2026, 12, 8, 13, 0),
+      currentAppVersion: '1.0.0',
+      releaseFetcher: () async => const GithubReleaseInfo(
+        tagName: 'v1.5.0',
+        version: '1.5.0',
+        htmlUrl: 'https://github.com/DarkestDK/Muraja-ah/releases/tag/v1.5.0',
+        name: 'v1.5.0',
+      ),
+    );
+    addTearDown(state.dispose);
+    await state.initialize();
+    await state.checkForUpdates();
+
+    await tester.pumpWidget(MurajaahApp(state: state));
+    await tester.pumpAndSettle();
+
+    // Update banner shows on Home
+    expect(find.textContaining('Update Available'), findsOneWidget);
+    expect(find.textContaining('v1.5.0'), findsOneWidget);
+
+    // Settings has Automatic Update toggle
+    await tester.tap(find.byTooltip('Settings'));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('Automatic Update'),
+      250,
+      scrollable: find.byType(Scrollable).last,
+    );
+    expect(find.text('Automatic Update'), findsOneWidget);
+    expect(find.text('Check Now'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
+    // Complete daily target -> offers Extra Lesson #1 -> #2
+    expect(find.text('Daily Target Complete!'), findsNothing);
+    await state.markTodayCompleted(HifzSection.sabaq);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Daily Target Complete!'), findsOneWidget);
+    expect(find.textContaining('Extra Lesson #1'), findsOneWidget);
+
+    await tester.scrollUntilVisible(
+      find.text('Mark Done'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.ensureVisible(find.text('Mark Done'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Mark Done'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('1 Extra Lesson Done Today'), findsOneWidget);
+    expect(find.textContaining('Extra Lesson #2'), findsOneWidget);
   });
 }

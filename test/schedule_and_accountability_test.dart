@@ -10,6 +10,7 @@ import 'package:murajaah_hifz/services/maghrib_calculator.dart';
 import 'package:murajaah_hifz/services/notification_service.dart';
 import 'package:murajaah_hifz/services/quran_repository.dart';
 import 'package:murajaah_hifz/services/schedule_engine.dart';
+import 'package:murajaah_hifz/services/update_service.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'quran_repository_test.dart';
@@ -18,6 +19,8 @@ class FakeNotificationGateway implements NotificationGateway {
   int scheduleCalls = 0;
   int cancelCalls = 0;
   int testNotificationCalls = 0;
+  int updateNotificationCalls = 0;
+  String? lastUpdateNotifiedVersion;
   DateTime? lastScheduledAt;
   String? lastTitle;
   String? lastBody;
@@ -56,6 +59,15 @@ class FakeNotificationGateway implements NotificationGateway {
   Future<String?> showTestNotification() async {
     testNotificationCalls++;
     return null;
+  }
+
+  @override
+  Future<void> showUpdateAvailableNotification({
+    required String version,
+    String? releaseUrl,
+  }) async {
+    updateNotificationCalls++;
+    lastUpdateNotifiedVersion = version;
   }
 
   @override
@@ -1045,5 +1057,198 @@ void main() {
     expect(capturedJson.length, beforeSabaq + 2);
     expect(state.autoBackupPermissionError, isTrue);
     expect(state.autoBackupLastError, contains('permission lost'));
+  });
+
+  test('UpdateService compares versions and computes Monday 12:00 AM schedules accurately', () {
+    expect(UpdateService.normalizeVersion('v1.2.3+4'), '1.2.3');
+    expect(UpdateService.isNewerVersion(remoteVersion: 'v1.0.1', currentVersion: '1.0.0'), isTrue);
+    expect(UpdateService.isNewerVersion(remoteVersion: 'v1.1.0', currentVersion: '1.0.9'), isTrue);
+    expect(UpdateService.isNewerVersion(remoteVersion: 'v1.0.0', currentVersion: '1.0.0'), isFalse);
+    expect(UpdateService.isNewerVersion(remoteVersion: 'v0.9.9', currentVersion: '1.0.0'), isFalse);
+    expect(UpdateService.isNewerVersion(remoteVersion: 'v1.1.0-beta.1', currentVersion: '1.1.0'), isFalse);
+    expect(UpdateService.isNewerVersion(remoteVersion: 'v1.1.0', currentVersion: '1.1.0-beta.1'), isTrue);
+
+    // Wednesday Dec 9, 2026 14:30 -> next Monday is Dec 14 00:00, recent Monday is Dec 7 00:00
+    final wed = DateTime(2026, 12, 9, 14, 30);
+    expect(UpdateService.nextMondayMidnight(wed), DateTime(2026, 12, 14, 0, 0));
+    expect(UpdateService.mostRecentMondayMidnight(wed), DateTime(2026, 12, 7, 0, 0));
+    expect(UpdateService.isWeeklyCheckDue(now: wed, lastCheckedAt: null), isTrue);
+    expect(UpdateService.isWeeklyCheckDue(now: wed, lastCheckedAt: DateTime(2026, 12, 6, 23, 59)), isTrue);
+    expect(UpdateService.isWeeklyCheckDue(now: wed, lastCheckedAt: DateTime(2026, 12, 7, 0, 0)), isFalse);
+
+    // Exact Monday 12:00 AM -> next Monday is +7 days, recent Monday is today 00:00
+    final monMidnight = DateTime(2026, 12, 14, 0, 0);
+    expect(UpdateService.nextMondayMidnight(monMidnight), DateTime(2026, 12, 21, 0, 0));
+    expect(UpdateService.mostRecentMondayMidnight(monMidnight), DateTime(2026, 12, 14, 0, 0));
+  });
+
+  test('Automatic update toggle persists, detects newer release, and notifies once per version', () async {
+    final db = DatabaseService(customPath: inMemoryDatabasePath);
+    addTearDown(() async => db.close());
+
+    final gateway = FakeNotificationGateway();
+    final state = AppState(
+      db: db,
+      repo: repo,
+      notifications: gateway,
+      clock: () => DateTime(2026, 12, 14, 0, 1), // Monday 12:01 AM
+      currentAppVersion: '1.0.0',
+      releaseFetcher: () async => const GithubReleaseInfo(
+        tagName: 'v1.2.0',
+        version: '1.2.0',
+        htmlUrl: 'https://github.com/DarkestDK/Muraja-ah/releases/tag/v1.2.0',
+        name: 'v1.2.0',
+      ),
+    );
+    await state.initialize();
+    expect(state.autoUpdateEnabled, isTrue);
+
+    final res1 = await state.checkForUpdates();
+    expect(res1.hasUpdate, isTrue);
+    expect(state.availableUpdate?.version, '1.2.0');
+    expect(gateway.updateNotificationCalls, 1);
+    expect(gateway.lastUpdateNotifiedVersion, '1.2.0');
+
+    // Second check for same version does not spam notification
+    final res2 = await state.checkForUpdates();
+    expect(res2.hasUpdate, isTrue);
+    expect(gateway.updateNotificationCalls, 1);
+
+    // Toggle off persists
+    await state.setAutoUpdateEnabled(false);
+    expect(state.autoUpdateEnabled, isFalse);
+    expect(await db.getPref('auto_update_enabled'), '0');
+  });
+
+  test('Auto-backup debounces rapid mutations, guards pre-onboarding, and backs up notes/settings', () async {
+    final db = DatabaseService(customPath: inMemoryDatabasePath);
+    addTearDown(() async => db.close());
+
+    final captured = <String>[];
+    final state = AppState(
+      db: db,
+      repo: repo,
+      notifications: FakeNotificationGateway(),
+      clock: () => DateTime(2026, 12, 8, 10, 0),
+      autoBackupDebounce: const Duration(milliseconds: 40),
+      autoBackupWriter: ({required String jsonContent}) async {
+        captured.add(jsonContent);
+        return const AutoBackupResult(
+          success: true,
+          location: "Documents/Muraja'ah/murajaah_auto_backup.json",
+        );
+      },
+    );
+    await state.initialize();
+
+    // Before onboarding: theme mutation must NOT overwrite an existing backup on disk
+    await state.setThemePreference(AppThemePreference.dark);
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    expect(captured, isEmpty);
+
+    await state.completeOnboarding(
+      targetDays: 30,
+      restWeekday: DateTime.sunday,
+      script: QuranScript.indopak16,
+      maghribMode: MaghribMode.manual,
+      cityId: 'karachi',
+      manualMaghribMinutes: 18 * 60,
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+    final baseline = captured.length;
+    expect(baseline, 1);
+
+    // Rapid consecutive mutations coalesce into ONE debounced backup write
+    await state.setThemePreference(AppThemePreference.light);
+    await state.switchScript(QuranScript.uthmani);
+    await state.saveNote(
+      title: 'Debounced Note',
+      content: 'Should be included',
+      category: NoteCategory.general,
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(captured.length, baseline + 1);
+    final parsed = BackupService.parseAndValidate(captured.last);
+    expect(parsed.notes.length, 1);
+    expect(parsed.notes.first.title, 'Debounced Note');
+    expect(parsed.appPrefs['theme_mode'], 'light');
+    expect(parsed.studyPlan?.selectedScript, QuranScript.uthmani);
+
+    // Flush writes immediately before timer expires
+    await state.setAutoUpdateEnabled(false);
+    expect(state.autoBackupPending, isTrue);
+    await state.flushPendingAutoBackup();
+    expect(state.autoBackupPending, isFalse);
+    expect(captured.length, baseline + 2);
+  });
+
+  test('Extra lessons chain indefinitely and keep next day regular lesson required', () async {
+    final db = DatabaseService(customPath: inMemoryDatabasePath);
+    addTearDown(() async => db.close());
+
+    var fakeNow = DateTime(2026, 12, 1, 10, 0); // Tuesday
+    final state = AppState(
+      db: db,
+      repo: repo,
+      notifications: FakeNotificationGateway(),
+      clock: () => fakeNow,
+    );
+    await state.initialize();
+    await state.completeOnboarding(
+      targetDays: 30,
+      restWeekday: DateTime.sunday,
+      script: QuranScript.indopak16,
+      maghribMode: MaghribMode.manual,
+      cityId: 'karachi',
+      manualMaghribMinutes: 18 * 60,
+      enabledSections: const [HifzSection.sabaq],
+      penaltiesEnabled: true,
+    );
+
+    final day0Target = state.todayTarget!;
+    expect(state.isDailyTargetCompleted, isFalse);
+    expect(state.nextExtraLessonOffer, isNull);
+
+    // Complete regular lesson 0
+    await state.markTodayCompleted(HifzSection.sabaq);
+    expect(state.isDailyTargetCompleted, isTrue);
+    final offer1 = state.nextExtraLessonOffer!;
+    expect(offer1.extraNumber, 1);
+    expect(offer1.stepIndex, 1);
+
+    // Chain Extra #1 (step 1) -> offers Extra #2 (step 2)
+    final logged1 = await state.completeNextExtraLesson();
+    expect(logged1, isNotNull);
+    final offer2 = state.nextExtraLessonOffer!;
+    expect(offer2.extraNumber, 2);
+    expect(offer2.stepIndex, 2);
+
+    // Chain Extra #2 (step 2) -> offers Extra #3 (step 3)
+    await state.completeNextExtraLesson();
+    expect(state.extraLessonsCompletedTodayCount, 2);
+    expect(state.nextExtraLessonOffer!.stepIndex, 3);
+    expect(
+      state.completedSabaqAyahsTotal,
+      day0Target.sabaqTotalAyahs + offer1.ayahCount + offer2.ayahCount,
+    );
+
+    // Next day (Wed Dec 2): MUST still require a regular scheduled lesson (step 3)!
+    fakeNow = DateTime(2026, 12, 2, 10, 0);
+    await state.refreshState();
+    expect(state.statusForToday(HifzSection.sabaq), DayStatus.pending);
+    expect(state.isDailyTargetCompleted, isFalse);
+    expect(state.todayTarget!.activeDayIndex, 3);
+    expect(state.extraLessonsCompletedTodayCount, 0);
+
+    // Backup round-trips extra lessons cleanly
+    final backupJson = await state.exportBackupJson();
+    final parsed = BackupService.parseAndValidate(backupJson);
+    expect(parsed.extraLessons.length, 2);
+
+    // Skipping Wed Dec 2 still counts as Missed & adds fine on Thu Dec 3!
+    fakeNow = DateTime(2026, 12, 3, 10, 0);
+    await state.refreshState();
+    expect(state.unpaidFines[HifzSection.sabaq], 30);
+    expect(state.todayTarget!.activeDayIndex, 3);
   });
 }

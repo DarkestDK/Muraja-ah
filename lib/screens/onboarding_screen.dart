@@ -108,10 +108,10 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
       builder: (ctx) => AlertDialog(
         title: const Text('Restore Previous Backup?'),
         content: Text(
-          'A saved backup was found in $loc.\n\n'
+          'Kya aap apna previous backup restore karke wahin se apna learning progress continue karna chahte hain?\n\n'
+          'Location: $loc\n'
           '${backup.summaryText}'
-          '${backup.exportedAt.isNotEmpty ? '\nSaved: ${backup.exportedAt.split('T').first}' : ''}\n\n'
-          'Would you like to restore it or start fresh?',
+          '${backup.exportedAt.isNotEmpty ? '\nSaved: ${backup.exportedAt.split('T').first}' : ''}',
         ),
         actions: [
           TextButton(
@@ -128,7 +128,16 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
 
     if (!mounted) return;
     if (shouldRestore == true) {
-      await widget.state.applyPendingRestore();
+      try {
+        await widget.state.applyPendingRestore();
+      } catch (e) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context)
+          ..clearSnackBars()
+          ..showSnackBar(
+            SnackBar(content: Text('Could not restore backup: $e')),
+          );
+      }
     } else {
       widget.state.dismissPendingRestore();
     }

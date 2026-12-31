@@ -10,6 +10,7 @@ import '../services/maghrib_calculator.dart';
 import '../services/notification_service.dart';
 import '../services/quran_repository.dart';
 import '../services/schedule_engine.dart';
+import '../services/update_service.dart';
 import '../utils/date_utils.dart';
 
 typedef AutoBackupWriter = Future<AutoBackupResult> Function({
@@ -28,13 +29,20 @@ class AppState extends ChangeNotifier {
   final NotificationGateway notifications;
   final AutoBackupWriter _autoBackupWriter;
   final BackupFinder _backupFinder;
+  final LatestReleaseFetcher? _releaseFetcher;
+  final String? _currentAppVersionOverride;
+  final Duration _autoBackupDebounce;
   DateTime Function() clock;
 
   bool _loading = true;
   bool _promptedPermissions = false;
   StudyPlan? _plan;
   DailyTarget? _todayTarget;
+  int _todayBaseSabaqStep = 0;
+  int? _todayLastManzilParaId;
   Map<HifzSection, SectionLog> _todayLogs = {};
+  List<ExtraLessonLog> _allExtraLessons = [];
+  List<ExtraLessonLog> _todayExtraLessons = [];
   Map<HifzSection, double> _unpaidFineAmounts = {
     for (final s in HifzSection.values) s: 0.0,
   };
@@ -57,6 +65,8 @@ class AppState extends ChangeNotifier {
   String? _pendingRestoreLocation;
 
   // Automatic backup state
+  Timer? _autoBackupDebounceTimer;
+  bool _autoBackupPending = false;
   bool _autoBackupRunning = false;
   bool _autoBackupQueued = false;
   String? _autoBackupLastAt;
@@ -67,9 +77,24 @@ class AppState extends ChangeNotifier {
   AutoBackupFolderInfo _autoBackupFolder =
       const AutoBackupFolderInfo(hasCustomFolder: false);
 
+  // Automatic update state
+  bool _autoUpdateEnabled = true;
+  bool _updateChecking = false;
+  String _currentAppVersion = UpdateService.defaultCurrentVersion;
+  String? _updateLastCheckedAt;
+  String? _updateLastError;
+  String? _updateDismissedVersion;
+  String? _updateNotifiedVersion;
+  GithubReleaseInfo? _availableUpdate;
+  Timer? _weeklyUpdateTimer;
+
   @override
   void dispose() {
     _disposed = true;
+    _autoBackupDebounceTimer?.cancel();
+    _autoBackupDebounceTimer = null;
+    _weeklyUpdateTimer?.cancel();
+    _weeklyUpdateTimer = null;
     super.dispose();
   }
 
@@ -86,11 +111,17 @@ class AppState extends ChangeNotifier {
     DateTime Function()? clock,
     AutoBackupWriter? autoBackupWriter,
     BackupFinder? backupFinder,
+    LatestReleaseFetcher? releaseFetcher,
+    String? currentAppVersion,
+    Duration autoBackupDebounce = const Duration(milliseconds: 500),
   })  : clock = clock ?? DateTime.now,
         _autoBackupWriter = autoBackupWriter ??
             (({required String jsonContent}) =>
                 BackupService.saveAutoBackup(jsonContent: jsonContent)),
-        _backupFinder = backupFinder ?? (() => BackupService.findExistingBackup());
+        _backupFinder = backupFinder ?? (() => BackupService.findExistingBackup()),
+        _releaseFetcher = releaseFetcher,
+        _currentAppVersionOverride = currentAppVersion,
+        _autoBackupDebounce = autoBackupDebounce;
 
   bool get isLoading => _loading;
   bool get hasOnboarded => _plan != null;
@@ -131,11 +162,69 @@ class AppState extends ChangeNotifier {
   String? get pendingRestoreLocation => _pendingRestoreLocation;
 
   bool get autoBackupRunning => _autoBackupRunning;
+  bool get autoBackupPending => _autoBackupPending;
   String? get autoBackupLastAt => _autoBackupLastAt;
   String? get autoBackupLastLocation => _autoBackupLastLocation;
   String? get autoBackupLastError => _autoBackupLastError;
   bool get autoBackupPermissionError => _autoBackupPermissionError;
   AutoBackupFolderInfo get autoBackupFolder => _autoBackupFolder;
+
+  bool get autoUpdateEnabled => _autoUpdateEnabled;
+  bool get updateChecking => _updateChecking;
+  String get currentAppVersion => _currentAppVersion;
+  String? get updateLastCheckedAt => _updateLastCheckedAt;
+  String? get updateLastError => _updateLastError;
+  GithubReleaseInfo? get availableUpdate => _availableUpdate;
+  GithubReleaseInfo? get visibleUpdateBanner =>
+      (_availableUpdate != null &&
+              _availableUpdate!.version != _updateDismissedVersion)
+          ? _availableUpdate
+          : null;
+  DateTime get nextUpdateCheckAt => UpdateService.nextMondayMidnight(now);
+
+  List<ExtraLessonLog> get allExtraLessons =>
+      List<ExtraLessonLog>.unmodifiable(_allExtraLessons);
+  List<ExtraLessonLog> get todayExtraLessons =>
+      List<ExtraLessonLog>.unmodifiable(_todayExtraLessons);
+  int get extraLessonsCompletedTodayCount => _todayExtraLessons.length;
+
+  /// True when every assigned regular track for today is completed.
+  bool get isDailyTargetCompleted {
+    final target = _todayTarget;
+    final p = _plan;
+    if (target == null || p == null || target.isRestDay) return false;
+    final assigned =
+        p.enabledSections.where(target.hasAssignmentFor).toList(growable: false);
+    if (assigned.isEmpty) return false;
+    return assigned.every((s) => statusForToday(s) == DayStatus.completed);
+  }
+
+  /// Next chained extra lesson offer after completing today's daily target.
+  ExtraLessonOffer? get nextExtraLessonOffer {
+    final p = _plan;
+    final target = _todayTarget;
+    if (p == null || target == null || !isDailyTargetCompleted) return null;
+    final todayExtraSabaqCount = _todayExtraLessons
+        .where((e) => e.section == HifzSection.sabaq)
+        .length;
+    final todayExtraManzilLogs = _todayExtraLessons
+        .where((e) => e.section == HifzSection.manzil)
+        .toList(growable: false);
+    return ScheduleEngine.computeNextExtraLessonOffer(
+      plan: p,
+      repo: repo,
+      todayTarget: target,
+      baseSabaqStep: _todayBaseSabaqStep,
+      todayExtraSabaqCount: todayExtraSabaqCount,
+      lastCompletedManzilParaId: _todayLastManzilParaId,
+      todayExtraManzilLogs: todayExtraManzilLogs,
+    );
+  }
+
+  bool get allPlanLessonsCompleted =>
+      isDailyTargetCompleted &&
+      hasSection(HifzSection.sabaq) &&
+      nextExtraLessonOffer == null;
 
   static Future<bool> openExternalUrl(String url) async {
     try {
@@ -266,19 +355,31 @@ class AppState extends ChangeNotifier {
       ? completedSabaqAyahsTotal.clamp(0, totalPlanAyahs)
       : completedManzilAyahsTotal.clamp(0, totalPlanAyahs);
 
-  int get completedSabaqAyahsTotal => _allLogs
-      .where(
-        (l) =>
-            l.section == HifzSection.sabaq && l.status == DayStatus.completed,
-      )
-      .fold<int>(0, (sum, l) => sum + l.ayahCount);
+  int get completedSabaqAyahsTotal {
+    final regular = _allLogs
+        .where(
+          (l) =>
+              l.section == HifzSection.sabaq && l.status == DayStatus.completed,
+        )
+        .fold<int>(0, (sum, l) => sum + l.ayahCount);
+    final extra = _allExtraLessons
+        .where((e) => e.section == HifzSection.sabaq)
+        .fold<int>(0, (sum, e) => sum + e.ayahCount);
+    return regular + extra;
+  }
 
-  int get completedManzilAyahsTotal => _allLogs
-      .where(
-        (l) =>
-            l.section == HifzSection.manzil && l.status == DayStatus.completed,
-      )
-      .fold<int>(0, (sum, l) => sum + l.ayahCount);
+  int get completedManzilAyahsTotal {
+    final regular = _allLogs
+        .where(
+          (l) =>
+              l.section == HifzSection.manzil && l.status == DayStatus.completed,
+        )
+        .fold<int>(0, (sum, l) => sum + l.ayahCount);
+    final extra = _allExtraLessons
+        .where((e) => e.section == HifzSection.manzil)
+        .fold<int>(0, (sum, e) => sum + e.ayahCount);
+    return regular + extra;
+  }
 
   /// Total Ayahs completed per enabled section across history (for Revision Ratio display).
   Map<HifzSection, int> get completedAyahsBySection {
@@ -288,6 +389,11 @@ class AppState extends ChangeNotifier {
     for (final log in _allLogs) {
       if (log.status == DayStatus.completed && result.containsKey(log.section)) {
         result[log.section] = (result[log.section] ?? 0) + log.ayahCount;
+      }
+    }
+    for (final extra in _allExtraLessons) {
+      if (result.containsKey(extra.section)) {
+        result[extra.section] = (result[extra.section] ?? 0) + extra.ayahCount;
       }
     }
     return result;
@@ -346,6 +452,9 @@ class AppState extends ChangeNotifier {
     _themePreference = AppThemePreference.fromId(savedTheme);
     _skipCompleteConfirm = (await db.getPref('skip_complete_confirm')) == '1';
     await _loadAutoBackupPrefs();
+    await _loadUpdatePrefs();
+    _currentAppVersion = _currentAppVersionOverride ??
+        await UpdateService.resolveCurrentVersion();
     unawaited(BackupService.ensureBackupFolder());
     _autoBackupFolder = await BackupService.getAutoBackupFolder();
 
@@ -363,15 +472,157 @@ class AppState extends ChangeNotifier {
     }
 
     await refreshState();
+    _scheduleWeeklyUpdateTimer();
 
     _loading = false;
     notifyListeners();
+  }
+
+  Future<void> _loadUpdatePrefs() async {
+    final rawEnabled = await db.getPref('auto_update_enabled');
+    _autoUpdateEnabled = rawEnabled == null ? true : rawEnabled == '1';
+    _updateLastCheckedAt = await db.getPref('update_last_checked_at');
+    _updateLastError = await db.getPref('update_last_error');
+    _updateNotifiedVersion = await db.getPref('update_notified_version');
+    _updateDismissedVersion = await db.getPref('update_dismissed_version');
+    final availVersion = await db.getPref('update_available_version');
+    final availUrl = await db.getPref('update_available_url');
+    if (availVersion != null && availVersion.isNotEmpty) {
+      _availableUpdate = GithubReleaseInfo(
+        tagName: 'v$availVersion',
+        version: availVersion,
+        htmlUrl: (availUrl != null && availUrl.isNotEmpty)
+            ? availUrl
+            : UpdateService.releasesPageUrl,
+        name: await db.getPref('update_available_name'),
+      );
+    } else {
+      _availableUpdate = null;
+    }
+  }
+
+  void _scheduleWeeklyUpdateTimer() {
+    _weeklyUpdateTimer?.cancel();
+    _weeklyUpdateTimer = null;
+    if (!_autoUpdateEnabled || _disposed) return;
+    final current = now;
+    final nextCheck = UpdateService.nextMondayMidnight(current);
+    final delay = nextCheck.difference(current);
+    if (delay.isNegative) return;
+    _weeklyUpdateTimer = Timer(delay, () {
+      if (_disposed || !_autoUpdateEnabled) return;
+      unawaited(checkForUpdates());
+      _scheduleWeeklyUpdateTimer();
+    });
+  }
+
+  Future<void> _checkWeeklyUpdateIfDue() async {
+    if (!_autoUpdateEnabled || _updateChecking || _disposed) return;
+    final last = _updateLastCheckedAt != null
+        ? DateTime.tryParse(_updateLastCheckedAt!)
+        : null;
+    if (UpdateService.isWeeklyCheckDue(now: now, lastCheckedAt: last)) {
+      unawaited(checkForUpdates());
+    }
+  }
+
+  Future<void> setAutoUpdateEnabled(bool enabled) async {
+    _autoUpdateEnabled = enabled;
+    await db.setPref('auto_update_enabled', enabled ? '1' : '0');
+    if (enabled) {
+      _scheduleWeeklyUpdateTimer();
+    } else {
+      _weeklyUpdateTimer?.cancel();
+      _weeklyUpdateTimer = null;
+    }
+    notifyListeners();
+    scheduleAutoBackup();
+  }
+
+  void dismissAvailableUpdate() {
+    final avail = _availableUpdate;
+    if (avail == null) return;
+    _updateDismissedVersion = avail.version;
+    unawaited(db.setPref('update_dismissed_version', avail.version));
+    notifyListeners();
+  }
+
+  Future<UpdateCheckResult> checkForUpdates({bool manual = false}) async {
+    if (_updateChecking) {
+      return UpdateCheckResult(
+        status: _availableUpdate != null
+            ? UpdateCheckStatus.updateAvailable
+            : UpdateCheckStatus.upToDate,
+        currentVersion: _currentAppVersion,
+        release: _availableUpdate,
+        checkedAt: now,
+      );
+    }
+    _updateChecking = true;
+    if (manual) {
+      _updateLastError = null;
+    }
+    _safeNotify();
+
+    final result = await UpdateService.checkForUpdate(
+      now: now,
+      currentVersion: _currentAppVersion,
+      fetcher: _releaseFetcher,
+    );
+
+    try {
+      final checkedIso = result.checkedAt.toIso8601String();
+      _updateLastCheckedAt = checkedIso;
+      await db.setPref('update_last_checked_at', checkedIso);
+
+      if (result.status == UpdateCheckStatus.updateAvailable &&
+          result.release != null) {
+        final release = result.release!;
+        _availableUpdate = release;
+        _updateLastError = null;
+        if (manual) {
+          _updateDismissedVersion = null;
+          await db.setPref('update_dismissed_version', '');
+        }
+        await db.setPref('update_available_version', release.version);
+        await db.setPref('update_available_url', release.htmlUrl);
+        await db.setPref('update_available_name', release.name ?? '');
+        await db.setPref('update_last_error', '');
+
+        if (_updateNotifiedVersion != release.version) {
+          _updateNotifiedVersion = release.version;
+          await db.setPref('update_notified_version', release.version);
+          await notifications.showUpdateAvailableNotification(
+            version: release.version,
+            releaseUrl: release.htmlUrl,
+          );
+        }
+      } else if (result.status == UpdateCheckStatus.upToDate) {
+        _availableUpdate = null;
+        _updateLastError = null;
+        await db.setPref('update_available_version', '');
+        await db.setPref('update_available_url', '');
+        await db.setPref('update_available_name', '');
+        await db.setPref('update_last_error', '');
+      } else {
+        _updateLastError = result.errorMessage;
+        await db.setPref('update_last_error', result.errorMessage ?? '');
+      }
+    } catch (_) {
+      // Ignore DB write errors if closed during test teardown
+    } finally {
+      _updateChecking = false;
+      _safeNotify();
+    }
+
+    return result;
   }
 
   Future<void> setSkipCompleteConfirm(bool skip) async {
     _skipCompleteConfirm = skip;
     await db.setPref('skip_complete_confirm', skip ? '1' : '0');
     notifyListeners();
+    scheduleAutoBackup();
   }
 
   void dismissPendingRestore() {
@@ -400,6 +651,7 @@ class AppState extends ChangeNotifier {
     _themePreference = pref;
     await db.setPref('theme_mode', pref.id);
     notifyListeners();
+    scheduleAutoBackup();
   }
 
   Future<NotificationPermissionStatus> getNotificationPermissionStatus() =>
@@ -435,6 +687,16 @@ class AppState extends ChangeNotifier {
     return map;
   }
 
+  Map<String, List<ExtraLessonLog>> _groupExtraLessonsByDate(
+    List<ExtraLessonLog> extras,
+  ) {
+    final map = <String, List<ExtraLessonLog>>{};
+    for (final e in extras) {
+      (map[e.dateKey] ??= []).add(e);
+    }
+    return map;
+  }
+
   Future<void> refreshState() async {
     final p = _plan;
     if (p != null) {
@@ -447,14 +709,22 @@ class AppState extends ChangeNotifier {
       final todayKey = AppDateUtils.toDateKey(now);
       _allLogs = await db.getAllLogs();
       _rebuildLogsCache();
+      _allExtraLessons = await db.getAllExtraLessons();
+      _todayExtraLessons = _allExtraLessons
+          .where((e) => e.dateKey == todayKey)
+          .toList(growable: false);
       _todayLogs = await db.getLogsForDate(todayKey);
       _unpaidFineAmounts = await db.getAllUnpaidFineAmounts();
-      final baseTarget = ScheduleEngine.computeResumedTargetForDate(
+      final computed = ScheduleEngine.computeTargetStateForDate(
         plan: p,
         date: now,
         repo: repo,
         logsByDate: _groupLogsByDate(_allLogs),
+        extraLessonsByDate: _groupExtraLessonsByDate(_allExtraLessons),
       );
+      _todayBaseSabaqStep = computed.sabaqStep;
+      _todayLastManzilParaId = computed.lastManzilParaId;
+      final baseTarget = computed.target;
       final sabaqCompletedToday = p.hasSection(HifzSection.sabaq) &&
           p.hasSection(HifzSection.sabqi) &&
           _todayLogs[HifzSection.sabaq]?.status == DayStatus.completed;
@@ -481,6 +751,9 @@ class AppState extends ChangeNotifier {
             ayahNumber: _activeNoteAyahNumber,
           )
         : _allNotes;
+    if (!_loading && _autoUpdateEnabled && !kIsWeb) {
+      unawaited(_checkWeeklyUpdateIfDue());
+    }
     notifyListeners();
   }
 
@@ -568,6 +841,7 @@ class AppState extends ChangeNotifier {
     await db.saveStudyPlan(updated);
     _plan = updated;
     await refreshState();
+    scheduleAutoBackup();
   }
 
   Future<void> updatePlanSettings({
@@ -603,6 +877,7 @@ class AppState extends ChangeNotifier {
     await db.saveStudyPlan(updated);
     _plan = updated;
     await refreshState();
+    scheduleAutoBackup();
   }
 
   Future<void> switchScript(QuranScript script) async {
@@ -644,6 +919,28 @@ class AppState extends ChangeNotifier {
     return false;
   }
 
+  /// Records completion of the next chained extra/bonus lesson after today's
+  /// regular daily target is completed. Does NOT skip or mark tomorrow's
+  /// regular scheduled lesson as completed.
+  Future<ExtraLessonLog?> completeNextExtraLesson() async {
+    final offer = nextExtraLessonOffer;
+    if (offer == null) return null;
+    final dateKey = AppDateUtils.toDateKey(now);
+    final log = await db.insertExtraLesson(
+      ExtraLessonLog(
+        dateKey: dateKey,
+        section: offer.section,
+        stepIndex: offer.stepIndex,
+        ayahCount: offer.ayahCount,
+        completedAt: now.toIso8601String(),
+        paraId: offer.paraId,
+      ),
+    );
+    await refreshState();
+    unawaited(runAutoBackup());
+    return log;
+  }
+
   Future<bool> markTodayCompleted(HifzSection section) async {
     final target = _todayTarget;
     if (target == null || !target.hasAssignmentFor(section)) return false;
@@ -671,13 +968,51 @@ class AppState extends ChangeNotifier {
     return BackupService.encodeBackup(dbData: data, now: now);
   }
 
+  /// Schedules a debounced automatic backup after a user-made mutation so
+  /// rapid consecutive edits coalesce into a single write without UI lag.
+  /// Guards against overwriting an existing backup before onboarding completes.
+  void scheduleAutoBackup({bool immediate = false}) {
+    if (_disposed || _plan == null) return;
+    _autoBackupDebounceTimer?.cancel();
+    _autoBackupDebounceTimer = null;
+    if (immediate) {
+      _autoBackupPending = false;
+      unawaited(runAutoBackup());
+      return;
+    }
+    _autoBackupPending = true;
+    _autoBackupDebounceTimer = Timer(_autoBackupDebounce, () {
+      _autoBackupDebounceTimer = null;
+      _autoBackupPending = false;
+      if (!_disposed && _plan != null) {
+        unawaited(runAutoBackup());
+      }
+    });
+  }
+
+  /// Flushes any pending debounced automatic backup immediately (e.g., when
+  /// the app moves to background/paused).
+  Future<void> flushPendingAutoBackup() async {
+    if (!_autoBackupPending && _autoBackupDebounceTimer == null) return;
+    _autoBackupDebounceTimer?.cancel();
+    _autoBackupDebounceTimer = null;
+    _autoBackupPending = false;
+    if (_plan != null) {
+      await runAutoBackup();
+    }
+  }
+
   /// Runs a serialized background automatic backup into the `Muraja'ah` folder.
   /// Gracefully captures storage/permission errors without blocking user actions.
-  Future<AutoBackupResult?> runAutoBackup() async {
+  Future<AutoBackupResult?> runAutoBackup({bool allowWithoutPlan = false}) async {
+    if (_plan == null && !allowWithoutPlan) return null;
     if (_autoBackupRunning) {
       _autoBackupQueued = true;
       return null;
     }
+    _autoBackupDebounceTimer?.cancel();
+    _autoBackupDebounceTimer = null;
+    _autoBackupPending = false;
     _autoBackupRunning = true;
     _safeNotify();
     AutoBackupResult? lastResult;
@@ -773,12 +1108,15 @@ class AppState extends ChangeNotifier {
       fines: backup.fines,
       notes: backup.notes,
       appPrefs: backup.appPrefs,
+      extraLessons: backup.extraLessons,
     );
     _plan = await db.getStudyPlan();
     final savedTheme = await db.getPref('theme_mode');
     _themePreference = AppThemePreference.fromId(savedTheme);
     _skipCompleteConfirm = (await db.getPref('skip_complete_confirm')) == '1';
     await _loadAutoBackupPrefs();
+    await _loadUpdatePrefs();
+    _scheduleWeeklyUpdateTimer();
     _activeNoteQuery = '';
     _activeNoteCategory = null;
     _activeNoteParaId = null;
@@ -867,6 +1205,7 @@ class AppState extends ChangeNotifier {
           )
         : _allNotes;
     notifyListeners();
+    scheduleAutoBackup();
   }
 
   Future<void> deleteNote(int id) async {
@@ -882,5 +1221,6 @@ class AppState extends ChangeNotifier {
           )
         : _allNotes;
     notifyListeners();
+    scheduleAutoBackup();
   }
 }
