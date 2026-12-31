@@ -6,23 +6,33 @@
 build/
 coverage/
 
-# Android local config & secrets
+# Android local config, binaries & secrets
 android/local.properties
 android/.gradle/
 android/app/debug/
 android/app/release/
+*.apk
+*.aab
+*.idsig
 *.jks
 *.keystore
+*.p12
+*.pfx
+*.pem
 key.properties
+**/android/key.properties
+.env
+.env.*
 
 # iOS generated files
 ios/Pods/
 ios/.symlinks/
 ios/Flutter/Generated.xcconfig
 
-# IDE / OS junk
+# IDE / OS / logs
 .idea/
 .vscode/
 *.iml
+*.log
 Thumbs.db
 .DS_Store
