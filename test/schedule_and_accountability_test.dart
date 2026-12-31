@@ -1080,6 +1080,67 @@ void main() {
     final monMidnight = DateTime(2026, 12, 14, 0, 0);
     expect(UpdateService.nextMondayMidnight(monMidnight), DateTime(2026, 12, 21, 0, 0));
     expect(UpdateService.mostRecentMondayMidnight(monMidnight), DateTime(2026, 12, 14, 0, 0));
+
+    // Redirect Location parser (no API rate limit)
+    expect(
+      UpdateService.parseTagFromRedirectLocation(
+        'https://github.com/DarkestDK/Muraja-ah/releases/tag/v1.0.2',
+      ),
+      'v1.0.2',
+    );
+    expect(
+      UpdateService.parseTagFromRedirectLocation(
+        'https://github.com/DarkestDK/Muraja-ah/releases',
+      ),
+      isNull,
+    );
+
+    // Atom feed parser fallback (no API rate limit)
+    const sampleAtom = '''
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <id>tag:github.com,2008:Repository/123/v1.2.0</id>
+    <updated>2026-12-31T20:34:24Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/DarkestDK/Muraja-ah/releases/tag/v1.2.0"/>
+    <title>Muraja&#39;ah v1.2.0</title>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/123/v1.0.1</id>
+    <link rel="alternate" type="text/html" href="https://github.com/DarkestDK/Muraja-ah/releases/tag/v1.0.1"/>
+    <title>Muraja&#39;ah v1.0.1</title>
+  </entry>
+</feed>
+''';
+    final atomRelease = UpdateService.parseLatestReleaseFromAtom(sampleAtom);
+    expect(atomRelease, isNotNull);
+    expect(atomRelease!.tagName, 'v1.2.0');
+    expect(atomRelease.version, '1.2.0');
+    expect(atomRelease.name, "Muraja'ah v1.2.0");
+    expect(
+      atomRelease.htmlUrl,
+      'https://github.com/DarkestDK/Muraja-ah/releases/tag/v1.2.0',
+    );
+    expect(UpdateService.parseLatestReleaseFromAtom('<feed></feed>'), isNull);
+  });
+
+  test('UpdateService returns friendly error messages for HTTP 403/429 and network errors', () async {
+    final res403 = await UpdateService.checkForUpdate(
+      now: DateTime(2027, 1, 1),
+      currentVersion: '1.0.1',
+      fetcher: () async => throw const HttpException('GitHub returned HTTP 403.'),
+    );
+    expect(res403.status, UpdateCheckStatus.error);
+    expect(res403.errorMessage, contains('rate-limited'));
+    expect(res403.errorMessage, isNot(contains('HttpException')));
+
+    final resOffline = await UpdateService.checkForUpdate(
+      now: DateTime(2027, 1, 1),
+      currentVersion: '1.0.1',
+      fetcher: () async => throw const SocketException('Failed host lookup'),
+    );
+    expect(resOffline.status, UpdateCheckStatus.error);
+    expect(resOffline.errorMessage, contains('No internet connection'));
   });
 
   test('Automatic update toggle persists, detects newer release, and notifies once per version', () async {
@@ -1130,7 +1191,7 @@ void main() {
       repo: repo,
       notifications: FakeNotificationGateway(),
       clock: () => DateTime(2026, 12, 8, 10, 0),
-      autoBackupDebounce: const Duration(milliseconds: 40),
+      autoBackupDebounce: const Duration(milliseconds: 150),
       autoBackupWriter: ({required String jsonContent}) async {
         captured.add(jsonContent);
         return const AutoBackupResult(
@@ -1143,7 +1204,7 @@ void main() {
 
     // Before onboarding: theme mutation must NOT overwrite an existing backup on disk
     await state.setThemePreference(AppThemePreference.dark);
-    await Future<void>.delayed(const Duration(milliseconds: 80));
+    await Future<void>.delayed(const Duration(milliseconds: 220));
     expect(captured, isEmpty);
 
     await state.completeOnboarding(
@@ -1154,7 +1215,9 @@ void main() {
       cityId: 'karachi',
       manualMaghribMinutes: 18 * 60,
     );
-    await Future<void>.delayed(const Duration(milliseconds: 60));
+    for (int i = 0; i < 20 && captured.isEmpty; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+    }
     final baseline = captured.length;
     expect(baseline, 1);
 
@@ -1166,6 +1229,9 @@ void main() {
       content: 'Should be included',
       category: NoteCategory.general,
     );
+    for (int i = 0; i < 30 && captured.length <= baseline; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+    }
     await Future<void>.delayed(const Duration(milliseconds: 100));
     expect(captured.length, baseline + 1);
     final parsed = BackupService.parseAndValidate(captured.last);

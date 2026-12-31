@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/services.dart';
@@ -73,6 +74,8 @@ class UpdateService {
       'https://api.github.com/repos/$githubOwner/$githubRepo/releases/latest';
   static const String releasesPageUrl =
       'https://github.com/$githubOwner/$githubRepo/releases/latest';
+  static const String releasesAtomUrl =
+      'https://github.com/$githubOwner/$githubRepo/releases.atom';
 
   static const MethodChannel _deviceChannel =
       MethodChannel('murajaah_hifz/device_info');
@@ -206,41 +209,195 @@ class UpdateService {
     return defaultCurrentVersion;
   }
 
+  /// Extracts a GitHub release tag from a `/releases/latest` redirect `Location` header.
+  /// Returns `null` when the redirect points to `/releases` (no published releases yet).
+  static String? parseTagFromRedirectLocation(String? location) {
+    if (location == null || location.trim().isEmpty) return null;
+    final uri = Uri.tryParse(location.trim());
+    if (uri == null) return null;
+    final segments = uri.pathSegments;
+    final tagIdx = segments.indexOf('tag');
+    if (tagIdx == -1 || tagIdx + 1 >= segments.length) return null;
+    final rawTag = Uri.decodeComponent(segments[tagIdx + 1]).trim();
+    return rawTag.isEmpty ? null : rawTag;
+  }
+
+  /// Parses the newest release entry from a GitHub `releases.atom` feed.
+  /// Avoids the 60 req/hr unauthenticated `api.github.com` REST rate limit.
+  static GithubReleaseInfo? parseLatestReleaseFromAtom(String atomXml) {
+    final entryMatch = RegExp(
+      r'<entry\b[^>]*>([\s\S]*?)</entry>',
+      caseSensitive: false,
+    ).firstMatch(atomXml);
+    if (entryMatch == null) return null;
+    final entry = entryMatch.group(1) ?? '';
+
+    String? tag;
+    String? releaseUrl;
+
+    final linkMatch = RegExp(
+      r'''<link[^>]*href=["']([^"']*/releases/tag/[^"']+)["']''',
+      caseSensitive: false,
+    ).firstMatch(entry);
+    if (linkMatch != null) {
+      releaseUrl = linkMatch.group(1)?.trim();
+      tag = parseTagFromRedirectLocation(releaseUrl);
+    }
+
+    if (tag == null) {
+      final idMatch = RegExp(
+        r'<id[^>]*>([^<]+)</id>',
+        caseSensitive: false,
+      ).firstMatch(entry);
+      final idText = idMatch?.group(1)?.trim() ?? '';
+      final slashIdx = idText.lastIndexOf('/');
+      if (slashIdx != -1 && slashIdx + 1 < idText.length) {
+        tag = idText.substring(slashIdx + 1).trim();
+      }
+    }
+
+    if (tag == null || tag.isEmpty) return null;
+
+    final titleMatch = RegExp(
+      r'<title[^>]*>([^<]+)</title>',
+      caseSensitive: false,
+    ).firstMatch(entry);
+    final updatedMatch = RegExp(
+      r'<updated[^>]*>([^<]+)</updated>',
+      caseSensitive: false,
+    ).firstMatch(entry);
+
+    final decodedTitle = titleMatch?.group(1)?.trim().replaceAll('&#39;', "'");
+    return GithubReleaseInfo(
+      tagName: tag,
+      version: normalizeVersion(tag),
+      htmlUrl: (releaseUrl != null && releaseUrl.isNotEmpty)
+          ? releaseUrl
+          : 'https://github.com/$githubOwner/$githubRepo/releases/tag/${Uri.encodeComponent(tag)}',
+      name: (decodedTitle != null && decodedTitle.isNotEmpty)
+          ? decodedTitle
+          : tag,
+      publishedAt: updatedMatch?.group(1)?.trim(),
+    );
+  }
+
+  static bool _isRedirectStatus(int code) {
+    return code == HttpStatus.movedPermanently ||
+        code == HttpStatus.found ||
+        code == HttpStatus.seeOther ||
+        code == HttpStatus.temporaryRedirect ||
+        code == HttpStatus.permanentRedirect;
+  }
+
+  static Future<GithubReleaseInfo?> _fetchViaWebRedirect({
+    required HttpClient client,
+    required String url,
+    required Duration timeout,
+  }) async {
+    final uri = Uri.parse(url);
+    final req = await client.headUrl(uri).timeout(timeout);
+    req.followRedirects = false;
+    req.headers.set(HttpHeaders.userAgentHeader, 'Murajaah-Hifz-App');
+    req.headers.set(HttpHeaders.acceptHeader, 'text/html');
+    final res = await req.close().timeout(timeout);
+    await res.drain<void>().timeout(timeout);
+
+    if (res.statusCode == HttpStatus.notFound) {
+      return null;
+    }
+    if (_isRedirectStatus(res.statusCode)) {
+      final loc = res.headers.value(HttpHeaders.locationHeader);
+      final tag = parseTagFromRedirectLocation(loc);
+      if (tag == null) {
+        // Redirects to /releases when no published release exists
+        return null;
+      }
+      final resolvedUrl = (loc != null && loc.isNotEmpty)
+          ? uri.resolve(loc).toString()
+          : 'https://github.com/$githubOwner/$githubRepo/releases/tag/${Uri.encodeComponent(tag)}';
+      return GithubReleaseInfo(
+        tagName: tag,
+        version: normalizeVersion(tag),
+        htmlUrl: resolvedUrl,
+        name: tag,
+      );
+    }
+    throw HttpException('GitHub returned HTTP ${res.statusCode}.', uri: uri);
+  }
+
+  static Future<GithubReleaseInfo?> _fetchViaAtomFeed({
+    required HttpClient client,
+    required String url,
+    required Duration timeout,
+  }) async {
+    final uri = Uri.parse(url);
+    final req = await client.getUrl(uri).timeout(timeout);
+    req.headers.set(HttpHeaders.userAgentHeader, 'Murajaah-Hifz-App');
+    req.headers.set(HttpHeaders.acceptHeader, 'application/atom+xml, application/xml, text/xml');
+    final res = await req.close().timeout(timeout);
+    final body = await res.transform(utf8.decoder).join().timeout(timeout);
+    if (res.statusCode == HttpStatus.notFound) {
+      return null;
+    }
+    if (res.statusCode != HttpStatus.ok) {
+      throw HttpException('GitHub returned HTTP ${res.statusCode}.', uri: uri);
+    }
+    return parseLatestReleaseFromAtom(body);
+  }
+
   /// Queries GitHub Releases for the latest published release.
-  /// Returns `null` if the repository has no published releases yet (HTTP 404).
+  /// Uses the public `/releases/latest` redirect first, with `releases.atom`
+  /// as fallback — both avoid `api.github.com`'s strict 60 req/hr per-IP
+  /// rate limit that causes HTTP 403 errors on shared/mobile networks.
+  /// Returns `null` if the repository has no published releases yet.
   static Future<GithubReleaseInfo?> fetchLatestRelease({
-    String apiUrl = latestReleaseApiUrl,
+    String redirectUrl = releasesPageUrl,
+    String atomUrl = releasesAtomUrl,
     Duration timeout = const Duration(seconds: 10),
   }) async {
     final client = HttpClient()..connectionTimeout = timeout;
+    Object? redirectError;
     try {
-      final uri = Uri.parse(apiUrl);
-      final req = await client.getUrl(uri).timeout(timeout);
-      req.headers.set(HttpHeaders.acceptHeader, 'application/vnd.github+json');
-      req.headers.set(HttpHeaders.userAgentHeader, 'Murajaah-Hifz-App');
-      final res = await req.close().timeout(timeout);
-      final body = await res.transform(utf8.decoder).join().timeout(timeout);
-
-      if (res.statusCode == HttpStatus.notFound) {
-        return null;
-      }
-      if (res.statusCode != HttpStatus.ok) {
-        throw HttpException(
-          'GitHub returned HTTP ${res.statusCode}.',
-          uri: uri,
+      try {
+        return await _fetchViaWebRedirect(
+          client: client,
+          url: redirectUrl,
+          timeout: timeout,
         );
+      } catch (e) {
+        redirectError = e;
       }
-      final decoded = json.decode(body);
-      if (decoded is! Map<String, dynamic>) {
-        throw const FormatException('Unexpected GitHub release response.');
+
+      try {
+        return await _fetchViaAtomFeed(
+          client: client,
+          url: atomUrl,
+          timeout: timeout,
+        );
+      } catch (_) {
+        if (redirectError != null) rethrow;
+        rethrow;
       }
-      if (decoded['draft'] == true || decoded['prerelease'] == true) {
-        return null;
-      }
-      return GithubReleaseInfo.fromJson(decoded);
     } finally {
       client.close(force: true);
     }
+  }
+
+  static String _friendlyErrorMessage(Object error) {
+    if (error is SocketException) {
+      return 'No internet connection. Please check your network and try again.';
+    }
+    if (error is TimeoutException) {
+      return 'Update check timed out. Please try again.';
+    }
+    if (error is HttpException) {
+      final msg = error.message;
+      if (msg.contains('403') || msg.contains('429')) {
+        return 'GitHub temporarily rate-limited update checks. Please try again later.';
+      }
+      return 'Could not check for updates: $msg';
+    }
+    return 'Could not check for updates. Please try again later.';
   }
 
   /// Runs a full update check and classifies the result.
@@ -276,7 +433,7 @@ class UpdateService {
       return UpdateCheckResult(
         status: UpdateCheckStatus.error,
         currentVersion: version,
-        errorMessage: 'Could not check for updates: $e',
+        errorMessage: _friendlyErrorMessage(e),
         checkedAt: now,
       );
     }
