@@ -1,7 +1,7 @@
 name: murajaah_hifz
 description: Minimalist, offline-first Hifz revision (Muraja'ah) app with Uthmani and Pakistani 16-Line Quran scripts and strict daily accountability.
 publish_to: 'none'
-version: 1.0.1+2
+version: 1.0.2+3
 
 environment:
   sdk: '>=3.4.0 <4.0.0'

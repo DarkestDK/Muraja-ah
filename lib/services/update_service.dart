@@ -69,7 +69,7 @@ typedef LatestReleaseFetcher = Future<GithubReleaseInfo?> Function();
 class UpdateService {
   static const String githubOwner = 'DarkestDK';
   static const String githubRepo = 'Muraja-ah';
-  static const String defaultCurrentVersion = '1.0.1';
+  static const String defaultCurrentVersion = '1.0.2';
   static const String latestReleaseApiUrl =
       'https://api.github.com/repos/$githubOwner/$githubRepo/releases/latest';
   static const String releasesPageUrl =
